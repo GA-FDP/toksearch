@@ -47,7 +47,9 @@ set the environment variables for the MDSplus trees.
 
 import logging
 import os
+import random
 import sys
+import time
 
 # MDSplus locates its DCL command tables (e.g. mdsdcl_commands.xml) via
 # $MDSPLUS_DIR/xml/, falling back to the cwd if unset. Conda/mamba/pixi
@@ -67,6 +69,7 @@ _dyld_library_path_preset = "DYLD_LIBRARY_PATH" in os.environ
 
 import MDSplus as mds
 from MDSplus.mdsExceptions import MDSplusERROR
+from MDSplus.connection import MdsIpException
 
 if sys.platform == "darwin" and not _dyld_library_path_preset:
     os.environ.pop("DYLD_LIBRARY_PATH", None)
@@ -105,6 +108,13 @@ _log = logging.getLogger(__name__)
 MDSIP_TRANSPORT_SCHEMES = frozenset(
     {"fdp", "tcp", "tcpv6", "udt", "udtv6", "gsi", "ssh"}
 )
+
+# Connecting to a busy mdsip server is retried: with location=None defaulting
+# to the origin relay, a cold burst of workers can briefly exhaust its pool
+# (2026-11-18). Waits grow 1, 2, 4 s, each with up to 50% jitter so workers
+# that failed together do not retry together.
+CONNECT_ATTEMPTS = 4
+CONNECT_BACKOFF_S = 1.0
 
 
 def _dim_of_expression(expression, dim=0):
@@ -743,7 +753,17 @@ class MdsConnectionRegistry(object):
     def connect(self, server):
         conn = self._connection_map.get(server, None)
         if conn is None:
-            conn = mds.Connection(server)
+            for attempt in range(CONNECT_ATTEMPTS):
+                try:
+                    conn = mds.Connection(server)
+                    break
+                except MdsIpException:
+                    if attempt == CONNECT_ATTEMPTS - 1:
+                        raise
+                    delay = CONNECT_BACKOFF_S * 2 ** attempt
+                    _log.warning("connect to %s failed; retrying in %.1f s",
+                                 server, delay)
+                    time.sleep(delay * (1 + random.random() / 2))
             self._connection_map[server] = conn
         return conn
 
