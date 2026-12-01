@@ -621,6 +621,48 @@ class TestMdsConnectionRegistry(unittest.TestCase):
             registry.__dict__.pop("_probe", None)
 
 
+class TestMdsConnectRetry(unittest.TestCase):
+    def setUp(self):
+        from unittest import mock
+        self.mock = mock
+        MdsConnectionRegistry()._connection_map.clear()
+        self.addCleanup(MdsConnectionRegistry()._connection_map.clear)
+        sleep = mock.patch("toksearch.signal.mds.time.sleep")
+        self.sleep = sleep.start()
+        self.addCleanup(sleep.stop)
+
+    def _connection(self, side_effect):
+        return self.mock.patch("toksearch.signal.mds.mds.Connection",
+                               side_effect=side_effect)
+
+    def test_retries_then_succeeds(self):
+        from MDSplus.connection import MdsIpException
+        ok = object()
+        with self._connection([MdsIpException("busy"), MdsIpException("busy"), ok]) as conn:
+            got = MdsConnectionRegistry().connect("fdp://h:8443/mdsip")
+        self.assertIs(got, ok)
+        self.assertEqual(conn.call_count, 3)
+        self.assertEqual(self.sleep.call_count, 2)
+        first, second = (c.args[0] for c in self.sleep.call_args_list)
+        self.assertLess(first, second)  # backs off
+
+    def test_gives_up_after_the_last_attempt(self):
+        from MDSplus.connection import MdsIpException
+        from toksearch.signal.mds import CONNECT_ATTEMPTS
+        with self._connection(MdsIpException("down")) as conn:
+            with self.assertRaises(MdsIpException):
+                MdsConnectionRegistry().connect("fdp://h:8443/mdsip")
+        self.assertEqual(conn.call_count, CONNECT_ATTEMPTS)
+        self.assertNotIn("fdp://h:8443/mdsip",
+                         MdsConnectionRegistry()._connection_map)
+
+    def test_other_errors_are_not_retried(self):
+        with self._connection(ValueError("bad host spec")) as conn:
+            with self.assertRaises(ValueError):
+                MdsConnectionRegistry().connect("x")
+        self.assertEqual(conn.call_count, 1)
+
+
 class TestMdsRemoteSignalRetry(unittest.TestCase):
     """Verify that MdsRemoteSignal.gather retries on MDSplusERROR.
 
