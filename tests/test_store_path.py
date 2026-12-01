@@ -114,3 +114,20 @@ class TestJoinTreePath(unittest.TestCase):
     def test_a_pin_with_nothing_left_is_empty_rather_than_a_fallback(self):
         # Better an unusable path than one that silently reads archives.
         self.assertEqual(join_tree_path(["/archives/b"], pinned=True), "")
+
+    def test_pelican_entries_merge_into_one_per_server(self):
+        views = "pelican://osg-htc.org:443/fdp-d3d/views/shots/1900/190000/v1/mdsplus"
+        ambient = ("pelican://osg-htc.org:443::/fdp-d3d/archives/mdsplus/codes/~t"
+                   "|/fdp-d3d/archives/mdsplus/shots/~t")
+        self.assertEqual(
+            join_tree_path([views + "/codes", views + "/shots", ambient]),
+            "pelican://osg-htc.org:443::"
+            f"{views[len('pelican://osg-htc.org:443'):]}/codes|"
+            f"{views[len('pelican://osg-htc.org:443'):]}/shots|"
+            "/fdp-d3d/archives/mdsplus/codes/~t|/fdp-d3d/archives/mdsplus/shots/~t")
+
+    def test_a_pin_drops_the_merged_archives_fallback(self):
+        views = "pelican://osg-htc.org:443/fdp-d3d/views/shots/x/v1/mdsplus/codes"
+        ambient = "pelican://osg-htc.org:443::/fdp-d3d/archives/mdsplus/codes/~t"
+        self.assertEqual(join_tree_path([views, ambient], pinned=True),
+                         "pelican://osg-htc.org:443::/fdp-d3d/views/shots/x/v1/mdsplus/codes")
