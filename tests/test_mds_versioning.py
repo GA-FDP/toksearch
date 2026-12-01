@@ -605,8 +605,9 @@ class TestLocalPinReachesTheOpen(LocalPinTest):
 
     def test_the_path_is_a_pelican_url(self):
         # Path() collapses '//' in a scheme, so a mangled root shows up here.
+        # The entries merge into mdsip-pelican's one-per-server form.
         self.gather(version=2)
-        self.assertTrue(self.path().startswith("pelican://osg-htc.org:443/"))
+        self.assertTrue(self.path().startswith("pelican://osg-htc.org:443::/"))
 
     def test_an_unsatisfiable_pin_raises(self):
         with self.assertRaises(self.mds.StoreVersionError):

@@ -15,6 +15,8 @@ Paths are built with f-strings, never ``pathlib``: ``Path()`` collapses the
 filesystem paths.
 """
 
+from fdp_schema import mds_tree_path
+
 # A shot has three branches. A shard has four: a model tree has no shot to
 # belong to, so it always lands in shared/ -- bci_model.tree lives under
 # shared/bci-0/v1/mdsplus/models/bci/ even though bci is an ordinary per-shot
@@ -75,7 +77,10 @@ def join_tree_path(entries, pinned=False):
     characteristic failure. When pinned, only store paths survive, even if
     that leaves nothing: an unusable path fails loudly, which a silent
     fallback does not.
+
+    Pelican entries for one server merge into a single server::a|b entry, the
+    form mdsip-pelican serves; other entries are joined with ';' as before.
     """
     if pinned:
         entries = [e for e in entries if "/views/" in e]
-    return ";".join(entries)
+    return mds_tree_path(entries)
