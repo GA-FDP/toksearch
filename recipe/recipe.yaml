@@ -39,7 +39,9 @@ requirements:
       - python
   run:
     - python ${{ python }}
-    - mdsplus-xrdcl >=1,<2
+    - mdsplus >=7.160.3,<8
+    # libMdsIpPELICAN.so, for pelican:// tree paths (default_tree_path).
+    - mdsip-pelican >=0.5.0
     # libMdsIpFDP.so, the transport MDSplus loads for an 'fdp://' location.
     # A protocol, not a device: DIII-D is served this way today and C-Mod is
     # next, so this is not DIII-D-specific plumbing riding along in core
@@ -47,10 +49,11 @@ requirements:
     # "Protocol FDP is not supported" on stderr and a bare "Error connecting"
     # exception -- which, inside a Pipeline worker, loses the useful half.
     #
-    # It is built once per MDSplus provider; the mdsplus-xrdcl pin above selects
-    # the matching variant.
-    - mdsip-fdp >=0.1.0
-    - fdp-schema >=0.1.1
+    # It is built once per MDSplus provider; the mdsplus pin above selects the
+    # conda-forge variant.
+    - mdsip-fdp >=0.5.0
+    # >=0.5.0: mds_tree_path
+    - fdp-schema >=0.5.0
     - numpy >=1.22,<3
     - pymssql
     - ray-core
@@ -107,7 +110,7 @@ tests:
       run:
         - openjdk >=17
         # the snapshot tests import SqlSnapshotLocator at module level; test-only, the run dep on fdp-schema is unchanged
-        - fdp-schema >=0.3.0
+        - fdp-schema >=0.5.0
         # The snapshot reader's stack, so its tests run instead of skipping.
         # macOS loads DuckDB's own signed httpfs (conda-forge's osx-arm64
         # package cannot be installed), so the extension package is Linux-only.

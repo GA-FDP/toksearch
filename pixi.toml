@@ -1,15 +1,19 @@
 [workspace]
 name = "toksearch"
-channels = ["ga-fdp", "conda-forge"]
+# staging: mdsip-pelican, mdsip-fdp's mdsplus variant and fdp-schema 0.5.0 sit there until the fdp-core bless.
+channels = ["ga-fdp", "ga-fdp/label/staging", "conda-forge"]
 platforms = ["linux-64"]
 
 [dependencies]
 python = ">=3.11,<3.13"
-# 1.1.0 is the first mdsplus-xrdcl that allows numpy 2.
-mdsplus-xrdcl = ">=1.1.0,<2"
+# Stock conda-forge MDSplus. Tree files on Pelican are read by mdsip-pelican
+# (default_tree_path = pelican://host::/a|/b), fdp:// by mdsip-fdp.
+mdsplus = ">=7.160.3,<8"
+# libMdsIpPELICAN.so: the thick-client transport for pelican:// tree paths.
+mdsip-pelican = ">=0.5.0"
 # Supplies libMdsIpFDP.so, the transport MDSplus loads for an 'fdp://' location.
 # Also a run requirement of the conda package -- see recipe/recipe.yaml.
-mdsip-fdp = ">=0.1.0"
+mdsip-fdp = ">=0.5.0"
 numpy = ">=1.22,<3"
 pymssql = "*"
 # toksearch.sql.snapshot imports these lazily and the conda package does
@@ -42,7 +46,7 @@ gradio = ">=4"
 mcp = ">=1.23,<2"
 plotly = "*"
 python-kaleido = "*"
-fdp-schema = ">=0.3.0"
+fdp-schema = ">=0.5.0"
 # The suite is unittest (tests/testit); pytest is here for running single
 # tests by hand. It used to arrive only through python-kaleido 1.2's
 # pytest-timeout dependency, which later kaleido releases dropped.
