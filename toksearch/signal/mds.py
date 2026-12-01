@@ -32,6 +32,10 @@ transport, while a scheme in MDSIP_TRANSPORT_SCHEMES -- notably 'fdp://', which
 reaches an FDP Pelican origin over HTTPS -- names the transport itself and is
 passed to MDSplus.Connection whole.
 
+With no location, a device's mdsip relay (FDP_MDSIP_URL) is preferred to
+reading tree files; location='pelican' reads the files over the mdsip-pelican
+thick client instead.
+
 Behind the scenes, the MdsLocalSignal uses the MdsTreeRegistry class to manage
 MDSplus trees on a local disk. The MdsRemoteSignal uses the MdsConnectionRegistry
 class to manage connections to remote servers.
@@ -523,9 +527,15 @@ class MdsSignal(Signal):
             treename: The name of the tree to fetch from
             location: The location of the tree.
 
-                - If None, check if the environment variable TOKSEARCH_MDS_DEFAULT is
-                set and use it, otherwise assume that the tree is on a local disk
-                and that the treepath is available in the environment.
+                - If None: a `<treename>_path` environment variable wins; else
+                FDP_MDSIP_URL (set by `fdp run` for a device with an mdsip
+                relay) is used as the server; else MDSplus opens the tree from
+                `default_tree_path`; else TOKSEARCH_MDS_DEFAULT is used.
+
+                - 'pelican': open the tree here from `default_tree_path`
+                (the mdsip-pelican thick client), even when FDP_MDSIP_URL is
+                set. TDI then runs locally, so functions a node calls (e.g.
+                PTDATA2) must be installed here.
 
                 - If a simple path is given
                 (e.g. /some/path), then that will be used for the treepath. You can
@@ -585,10 +595,25 @@ class MdsSignal(Signal):
         See the docs for the MdsSignal class for more information on the arguments
         """
 
+        if location == "pelican":
+            # The thick client over default_tree_path, even where the device
+            # has an mdsip relay: to compare the two paths, to read a device
+            # with no relay, or to put load on the OSDF caches.
+            return MdsLocalSignal(expression, treename,
+                                  treepath=MdsTreePath(), **kwargs)
+
         if location is None:
             path_kwargs = {}
 
             tree_var = MdsTreePath.variable_name(treename)
+            mdsip_url = os.getenv("FDP_MDSIP_URL")
+
+            # A per-tree path is an explicit override and wins. Otherwise
+            # the device's relay, set by `fdp run`: TDI runs next to the
+            # data, which is far faster than reading tree files here.
+            if os.getenv(tree_var) is None and mdsip_url:
+                return MdsRemoteSignal(expression, treename, mdsip_url,
+                                       **kwargs)
 
             if (os.getenv(tree_var, None) is None) and (os.getenv("default_tree_path", None) is None):
                 print(f"Warning, neither {tree_var} or default_tree_path are set")

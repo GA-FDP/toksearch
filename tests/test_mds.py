@@ -275,6 +275,59 @@ class TestMdsSignal(unittest.TestCase):
         self.assertEqual(sig.sig.treepath, location)
 
 
+class TestMdsRouting(unittest.TestCase):
+    """location=None prefers the device's mdsip relay; 'pelican' forces the
+    thick client. Precedence: <tree>_path, FDP_MDSIP_URL, default_tree_path,
+    TOKSEARCH_MDS_DEFAULT."""
+
+    URL = "fdp://origin.example.org:8443/mdsip"
+    THICK = "pelican://osg-htc.org:443::/fdp-d3d/archives/mdsplus/codes/~t"
+
+    def _env(self, **values):
+        from unittest import mock
+        keys = ("FDP_MDSIP_URL", "default_tree_path", "efit01_path",
+                "TOKSEARCH_MDS_DEFAULT")
+        patch = mock.patch.dict(os.environ, {})
+        patch.start()
+        self.addCleanup(patch.stop)
+        for k in keys:
+            os.environ.pop(k, None)
+        os.environ.update(values)
+
+    def test_mdsip_url_makes_the_default_remote(self):
+        self._env(FDP_MDSIP_URL=self.URL, default_tree_path=self.THICK)
+        sig = MdsSignal("blah", "efit01")
+        self.assertIsInstance(sig.sig, MdsRemoteSignal)
+        self.assertEqual(sig.sig.server, self.URL)
+
+    def test_without_mdsip_url_the_default_is_the_tree_path(self):
+        self._env(default_tree_path=self.THICK)
+        sig = MdsSignal("blah", "efit01")
+        self.assertIsInstance(sig.sig, MdsLocalSignal)
+
+    def test_a_per_tree_path_beats_the_mdsip_url(self):
+        self._env(FDP_MDSIP_URL=self.URL, efit01_path="/local/efit01")
+        sig = MdsSignal("blah", "efit01")
+        self.assertIsInstance(sig.sig, MdsLocalSignal)
+
+    def test_pelican_forces_the_thick_client(self):
+        self._env(FDP_MDSIP_URL=self.URL, default_tree_path=self.THICK)
+        sig = MdsSignal("blah", "efit01", location="pelican")
+        self.assertIsInstance(sig.sig, MdsLocalSignal)
+        # No per-tree override: MDSplus reads default_tree_path itself.
+        self.assertEqual(sig.sig.treepath.paths, {})
+
+    def test_pelican_is_recorded_as_given(self):
+        self._env(default_tree_path=self.THICK)
+        sig = MdsSignal("blah", "efit01", location="pelican")
+        self.assertEqual(sig._spec_fields()["location"], "pelican")
+
+    def test_an_explicit_location_ignores_the_mdsip_url(self):
+        self._env(FDP_MDSIP_URL=self.URL)
+        sig = MdsSignal("blah", "efit01", location="/some/path")
+        self.assertIsInstance(sig.sig, MdsLocalSignal)
+
+
 class GenericTestMdsSignal(ABC):
 
     def signal(
