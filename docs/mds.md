@@ -1,5 +1,22 @@
 # MDSplus Data Access
 
+## Where a read goes
+
+With `location=None` (the default), `MdsSignal` picks a route in this order:
+
+1. A `${treename}_path` variable, if set, is the tree path.
+2. Else `FDP_MDSIP_URL`, set by `fdp run` for a device with an mdsip relay
+   (`fdp://…`): the read goes to that server, which runs the TDI next to the
+   data.
+3. Else MDSplus opens the tree from `default_tree_path`, reading the tree
+   files over Pelican through mdsip-pelican (the thick client).
+4. Else `TOKSEARCH_MDS_DEFAULT`.
+
+`location='pelican'` forces route 3 even when `FDP_MDSIP_URL` is set: to
+compare the two paths, or to read a device with no relay. The thick client
+evaluates TDI locally, so nodes backed by `PTDATA2` need `ptdata` installed
+(fdp-core ships it).
+
 ## Reading a pinned version
 
 A record can name which version of a shot to read, and `MdsSignal` honours it

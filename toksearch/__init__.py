@@ -67,9 +67,12 @@ Fetches MDSplus tree data.  Use raw strings for backslash node names::
 
     MdsSignal(r'\\ipmhd', 'efit01')                        # default location
     MdsSignal(r'\\ipmhd', 'efit01', location='remote://atlas.gat.com')
+    MdsSignal(r'\\ipmhd', 'efit01', location='pelican')    # thick client over Pelican
 
-``location=None`` (default) reads ``${treename}_path`` or ``default_tree_path``
-from the environment — correct for ``fdp run`` workflows.
+``location=None`` (default) under ``fdp run`` reads through the device's mdsip
+relay (``FDP_MDSIP_URL``, ``fdp://…``) when it has one, else opens the tree
+from ``default_tree_path`` over Pelican. ``location='pelican'`` forces the
+latter. A ``${treename}_path`` variable overrides both.
 
 For multi-dimensional data, use ``dims`` to label axes::
 
