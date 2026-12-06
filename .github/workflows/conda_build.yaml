@@ -60,6 +60,15 @@ jobs:
           pixi global install rattler-build
           ./build_package.sh ${HOME}/outdir
 
+      - name: Scan the packages for tokens
+        # Before any upload: recipe-test env entries are rendered into packages.
+        uses: GA-FDP/.github/actions/scan-packages@ff8c24cb1519dab4c66740f880ee3fbdb9352ca3 # scan-packages v1
+        with:
+          packages: ~/outdir
+          forbidden-values: |
+            ${{ secrets.BEARER_TOKEN }}
+            ${{ secrets.ANACONDA_API_TOKEN }}
+
       - name: The built version must match the tag
         # versioneer derives the version from `git describe`, which picks ONE
         # tag when a commit carries several. Without this, a second staging
