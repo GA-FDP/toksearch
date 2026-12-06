@@ -62,7 +62,7 @@ jobs:
 
       - name: Scan the packages for tokens
         # Before any upload: recipe-test env entries are rendered into packages.
-        uses: GA-FDP/.github/actions/scan-packages@scan-packages-v1
+        uses: GA-FDP/.github/actions/scan-packages@ff8c24cb1519dab4c66740f880ee3fbdb9352ca3 # scan-packages v1
         with:
           packages: ~/outdir
           forbidden-values: |
