@@ -422,8 +422,15 @@ class TestCatalogName(unittest.TestCase):
             cur.execute("SELECT count(*) FROM RUNS WHERE RUN = 'run2'")   # nocase holds
             self.assertEqual(cur.fetchone()[0], 1)
 
+    def test_catalog_for_rejects_what_duckdb_cannot_use_plainly(self):
+        for database in ("dbo", "DBO", "abc\n", 5, "main", "has-dash", "", None):
+            with self.subTest(database=database):
+                self.assertIsNone(_snapshot_db._catalog_for({"source": {"database": database}}))
+        self.assertEqual(_snapshot_db._catalog_for({"source": {"database": "code_rundb"}}), "code_rundb")
+
     def test_reserved_or_odd_names_keep_the_default_catalog(self):
-        for database in ("memory", "system", "temp", "main", "has-dash", "", None):
+        for database in ("memory", "system", "temp", "main", "has-dash", "", None,
+                         "dbo", "DBO", "abc\n", 5):
             with self.subTest(database=database):
                 snapshot._pinned.clear()
                 os.environ.pop("FDP_SQL_SNAPSHOT_CR", None)
