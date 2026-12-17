@@ -170,27 +170,56 @@ def _set_secret(duckdb, con, token, base):
             _redact(str(exc), token))) from None
 
 
-def _view_sql(base, sid, table):
+#: DuckDB's own catalog names. A database by one of them, or by a name that
+#: is not a plain identifier, keeps the default catalog: dbo.X and X still
+#: resolve, <database>.dbo.X does not.
+_RESERVED_CATALOGS = {"memory", "system", "temp", "main"}
+_CATALOG_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _catalog_for(manifest):
+    """The DuckDB catalog the views live in: the source database's own
+    name, so code_rundb.dbo.X resolves as on a SQL Server connected to
+    code_rundb, or None for the default catalog."""
+    db = (manifest.get("source") or {}).get("database") or ""
+    if _CATALOG_NAME.match(db) and db.lower() not in _RESERVED_CATALOGS:
+        return db
+    return None
+
+
+def _search_path(catalog):
+    return "{}.dbo".format(catalog) if catalog else "dbo"
+
+
+def _view_sql(base, sid, table, catalog=None):
     """CREATE VIEW for one manifest table over its Parquet files."""
     if is_local(base):
         urls = [os.path.join(base, sid, f["path"]) for f in table["files"]]
     else:
         urls = ["{}/{}/{}".format(base, sid, f["path"]) for f in table["files"]]
     literal = "[" + ", ".join("'" + u.replace("'", "''") + "'" for u in urls) + "]"
-    return 'CREATE VIEW dbo."{}" AS SELECT * FROM read_parquet({})'.format(
-        table["name"].replace('"', '""'), literal)
+    schema = '"{}".dbo'.format(catalog) if catalog else "dbo"
+    return 'CREATE VIEW {}."{}" AS SELECT * FROM read_parquet({})'.format(
+        schema, table["name"].replace('"', '""'), literal)
 
 
 def _define_views(con, base, sid, manifest):
-    """The schema and settings only. Each table's view is created when a
-    statement first names it (SnapshotConnection._ensure_tables): creating
-    a view binds it, which reads the Parquet footer, so doing all of them
-    here would cost two requests per table before the first query."""
-    con.execute("CREATE SCHEMA dbo")
-    con.execute("SET search_path = 'dbo'")
+    """The catalog, schema and settings only; returns the catalog name (or
+    None). Each table's view is created when a statement first names it
+    (SnapshotConnection._ensure_tables): creating a view binds it, which
+    reads the Parquet footer, so doing all of them here would cost two
+    requests per table before the first query."""
+    catalog = _catalog_for(manifest)
+    if catalog:
+        con.execute("ATTACH ':memory:' AS \"{}\"".format(catalog))
+        con.execute('CREATE SCHEMA "{}".dbo'.format(catalog))
+    else:
+        con.execute("CREATE SCHEMA dbo")
+    con.execute("SET search_path = '{}'".format(_search_path(catalog)))
     collation = COLLATIONS[manifest.get("transforms", {}).get("collation", "binary")]
     if collation:
         con.execute("PRAGMA default_collation = '{}'".format(collation))
+    return catalog
 
 
 def _notice_once(name, sid, base_url):
@@ -231,16 +260,17 @@ def connect(locator, snapshot=None):
             os.environ.pop(env_var(locator.name), None)
         raise
     con = _open_duckdb(duckdb, token, base)
-    _define_views(con, base, sid, manifest)
+    catalog = _define_views(con, base, sid, manifest)
     _notice_once(locator.name, sid, locator.base_url)
-    return SnapshotConnection(con, sid, manifest, locator, base, token)
+    return SnapshotConnection(con, sid, manifest, locator, base, token, catalog=catalog)
 
 
 class SnapshotConnection:
     """What `connect` returns. The shape pd.read_sql and `with` expect."""
 
-    def __init__(self, con, sid, manifest, locator, base, token=None):
+    def __init__(self, con, sid, manifest, locator, base, token=None, catalog=None):
         self._con = con
+        self._catalog = catalog
         self._sid = sid
         self.snapshot = sid
         self.manifest = manifest
@@ -264,7 +294,7 @@ class SnapshotConnection:
         # (views, secrets, global settings such as default_collation) but
         # not session settings, and search_path is one of those.
         cur = self._con.cursor()
-        cur.execute("SET search_path = 'dbo'")
+        cur.execute("SET search_path = '{}'".format(_search_path(self._catalog)))
         return SnapshotCursor(self, cur)
 
     def close(self):
@@ -317,7 +347,7 @@ class SnapshotConnection:
         are the caller's to handle, like any statement's."""
         with self._lock:
             if name not in self._views:
-                self._con.execute(_view_sql(self._base, self._sid, self._tables[name]))
+                self._con.execute(_view_sql(self._base, self._sid, self._tables[name], self._catalog))
                 self._views.add(name)
 
     def _ensure_tables(self, sql):
@@ -343,7 +373,7 @@ class SnapshotConnection:
             names |= {t.name.lower() for t in tree.find_all(exp.Table)} - ctes
         with self._lock:
             for name in sorted(names & set(self._tables) - self._views):
-                self._con.execute(_view_sql(self._base, self._sid, self._tables[name]))
+                self._con.execute(_view_sql(self._base, self._sid, self._tables[name], self._catalog))
                 self._views.add(name)
 
     def _explain(self, exc, note):

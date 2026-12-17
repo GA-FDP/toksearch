@@ -363,6 +363,77 @@ class TestConnection(unittest.TestCase):
             conn.rollback()
             self.assertIsNotNone(conn.duckdb)
 
+    def test_three_part_names_resolve_to_the_source_database(self):
+        with self.connect() as conn:
+            cur = conn.cursor()
+            for sql in ("SELECT count(*) FROM d3drdb.dbo.SHOTS",
+                        "SELECT count(*) FROM [d3drdb].[dbo].[SHOTS]",
+                        "SELECT count(*) FROM dbo.SHOTS",
+                        "SELECT count(*) FROM SHOTS"):
+                cur.execute(sql)
+                self.assertEqual(cur.fetchone()[0], 3, sql)
+
+    def test_a_second_cursor_resolves_three_part_names_too(self):
+        with self.connect() as conn:
+            conn.cursor().execute("SELECT count(*) FROM SHOTS")
+            cur = conn.cursor()
+            cur.execute("SELECT s.SHOT FROM d3drdb.dbo.SHOTS s "
+                        "JOIN d3drdb.dbo.SHOTS_TYPE t ON s.SHOT = t.shot "
+                        "WHERE t.shot_type = 'PLASMA' ORDER BY s.SHOT")
+            self.assertEqual([r[0] for r in cur.fetchall()], [1, 2])
+
+    def test_another_database_name_is_not_a_catalog_here(self):
+        with self.connect() as conn:
+            cur = conn.cursor()
+            with self.assertRaises(snapshot.SnapshotError):
+                cur.execute("SELECT count(*) FROM code_rundb.dbo.SHOTS")
+
+
+@unittest.skipUnless(HAVE_DUCKDB, "duckdb/sqlglot not installed")
+class TestCatalogName(unittest.TestCase):
+    """The catalog takes the manifest's source.database; a name that cannot
+    be a DuckDB catalog keeps the default one, where dbo. and bare names
+    still resolve."""
+
+    def setUp(self):
+        snapshot._pinned.clear()
+        snapshot._noticed.clear()
+        self.tmp = tempfile.TemporaryDirectory()
+        self._env = env(FDP_SQL_SNAPSHOT_CR=None)
+        self._env.__enter__()
+
+    def tearDown(self):
+        self._env.__exit__(None, None, None)
+        self.tmp.cleanup()
+
+    def _conn(self, database):
+        sid = "x_20261201T010000Z"
+        sql_fixture.build(self.tmp.name, sid, database=database)
+        loc = SqlSnapshotLocator(name="cr", base_url="file://" + self.tmp.name, id_pattern="x_*")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", snapshot.SnapshotNotice)
+            return snapshot.connect(loc)
+
+    def test_code_rundb(self):
+        with self._conn("code_rundb") as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT count(*) FROM code_rundb.dbo.RUNS")
+            self.assertEqual(cur.fetchone()[0], 2)
+            cur.execute("SELECT count(*) FROM RUNS WHERE RUN = 'run2'")   # nocase holds
+            self.assertEqual(cur.fetchone()[0], 1)
+
+    def test_reserved_or_odd_names_keep_the_default_catalog(self):
+        for database in ("memory", "system", "temp", "main", "has-dash", "", None):
+            with self.subTest(database=database):
+                snapshot._pinned.clear()
+                os.environ.pop("FDP_SQL_SNAPSHOT_CR", None)
+                with self._conn(database) as conn:
+                    cur = conn.cursor()
+                    cur.execute("SELECT count(*) FROM dbo.RUNS")
+                    self.assertEqual(cur.fetchone()[0], 2)
+                    cur.execute("SELECT count(*) FROM RUNS")
+                    self.assertEqual(cur.fetchone()[0], 2)
+
 
 @unittest.skipUnless(HAVE_DUCKDB, "duckdb/sqlglot not installed (conda-forge: python-duckdb duckdb-extension-httpfs sqlglot)")
 class TestTlsRetry(unittest.TestCase):
