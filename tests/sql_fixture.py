@@ -37,7 +37,7 @@ def _notes(shot):
     return "".join(out)
 
 
-def build(root, sid, collation="nocase"):
+def build(root, sid, collation="nocase", database="d3drdb"):
     import duckdb
     d = os.path.join(root, sid)
     os.makedirs(d, exist_ok=True)
@@ -62,7 +62,7 @@ def build(root, sid, collation="nocase"):
                                   "sha256": digest, "rows": len(rows)}]})
     manifest = {
         "schema": "fdp-sql-snapshot/1", "id": sid, "created_at": "2026-10-05T12:00:00Z",
-        "source": {"server": "fixture", "database": "d3drdb", "shot_ceiling": 3,
+        "source": {"server": "fixture", "database": database, "shot_ceiling": 3,
                    "isolation": "read committed"},
         "transforms": {"rtrim_char": True, "collation": collation},
         "excluded": [{"table": "PERSONNEL", "reason": "people"}],
