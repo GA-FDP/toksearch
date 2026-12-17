@@ -259,7 +259,7 @@ class SqlPinTest(unittest.TestCase):
         duck = mock.patch.object(store_catalog, "_have_duckdb", return_value=True)
         duck.start()
         self.addCleanup(duck.stop)
-        flag = mock.patch.object(store_catalog, "_SQL_SETTLE_FAILED", False)
+        flag = mock.patch.object(store_catalog, "_SQL_SETTLE_FAILED", set())
         flag.start()
         self.addCleanup(flag.stop)
         from toksearch.sql import snapshot
@@ -338,6 +338,25 @@ class TestSettlingSqlSnapshots(SqlPinTest):
             self.assertEqual(store_catalog.settle_sql_snapshots(), {})
         self.assertNotIn(SQL_VAR, os.environ)
 
+    def test_one_failing_locator_does_not_keep_the_next_unsettled(self):
+        # code_rundb listed first and unreachable (or not yet published): the
+        # d3drdb locator after it must still settle.
+        real = self._snapshot.resolve
+
+        def resolve(loc, **kw):
+            if loc.name == "code_rundb":
+                raise self._snapshot.SnapshotError("no code_rundb_* snapshot")
+            return real(loc, **kw)
+        with env(FDP_SQL_SNAPSHOT_CODE_RUNDB=None), \
+             self._patch_catalogs(_sql_locator("code_rundb"), _sql_locator()), \
+             mock.patch.object(self._snapshot, "resolve", side_effect=resolve), \
+             mock.patch.object(self._snapshot, "list_ids", return_value=["d3drdb_N"]):
+            self.assertEqual(store_catalog.settle_sql_snapshots(), {"d3drdb": "d3drdb_N"})
+            self.assertEqual(store_catalog._SQL_SETTLE_FAILED, {"code_rundb"})
+            # the failed one is not retried; the settled one is reported from the env
+            self.assertEqual(store_catalog.settle_sql_snapshots(), {"d3drdb": "d3drdb_N"})
+        self.assertEqual(os.environ[SQL_VAR], "d3drdb_N")
+
     def _remote(self):
         from fdp_schema import AuthHint, SqlSnapshotLocator
         return SqlSnapshotLocator(
@@ -364,12 +383,12 @@ class TestSettlingSqlSnapshots(SqlPinTest):
                                side_effect=self._snapshot.SnapshotError("timed out")) as req:
             self.assertEqual(store_catalog.settle_sql_snapshots(), {})
             self.assertEqual(req.call_count, 1)
-            self.assertTrue(store_catalog._SQL_SETTLE_FAILED)
+            self.assertEqual(store_catalog._SQL_SETTLE_FAILED, {"d3drdb"})
             self.assertEqual(store_catalog.settle_sql_snapshots(), {})
             self.assertEqual(req.call_count, 1)
 
     def test_after_a_failed_settle_an_exported_pin_is_still_reported(self):
-        store_catalog._SQL_SETTLE_FAILED = True
+        store_catalog._SQL_SETTLE_FAILED.add("d3drdb")
         os.environ[SQL_VAR] = "d3drdb_E"
         with self._patch_catalogs(_sql_locator()), \
              mock.patch.object(self._snapshot, "list_ids") as listing:

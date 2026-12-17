@@ -279,12 +279,13 @@ def pin_sql_snapshots(mapping):
 #: a run that may never read the database, so it gives up sooner.
 SETTLE_TIMEOUT = 10
 
-# Set when settling a locator failed in this process, so later compute()
-# calls skip the attempt rather than paying the timeout again. Cleared by
-# nothing: the origin that was down at the first run is the one a sweep of
-# runs in this process would keep waiting on, and the first connect still
-# raises with the real error.
-_SQL_SETTLE_FAILED = False
+# Names of the locators whose settling failed in this process, so later
+# compute() calls skip them rather than paying the timeout again. Per
+# locator: one database being down (or not yet published) must not leave
+# another unsettled. Cleared by nothing: the origin that was down at the
+# first run is the one a sweep of runs in this process would keep waiting
+# on, and the first connect still raises with the real error.
+_SQL_SETTLE_FAILED = set()
 
 
 def _have_duckdb():
@@ -310,11 +311,9 @@ def settle_sql_snapshots():
     such a locator -- each settles nothing for that locator, and the first
     ``connect`` raises with real context. Nothing was asked for, so nothing
     is refused. It waits ``SETTLE_TIMEOUT`` seconds per socket operation,
-    not 60, and after one failure in a process it stops trying (an id
-    already in the environment is still reported).
+    not 60, and after a locator fails once in a process it stops trying that
+    locator (an id already in the environment is still reported).
     """
-    global _SQL_SETTLE_FAILED
-
     if not _have_duckdb():
         return {}               # nothing in this process could read one
     try:
@@ -330,7 +329,7 @@ def settle_sql_snapshots():
 
     settled = {}
     for loc in locators:
-        if _SQL_SETTLE_FAILED:
+        if loc.name in _SQL_SETTLE_FAILED:
             # Already failed once here: report an exported pin (no HTTP),
             # resolve nothing.
             existing = os.environ.get(snapshot.env_var(loc.name), "")
@@ -342,6 +341,6 @@ def settle_sql_snapshots():
         except Exception:
             # The cannot-fail contract, per locator: one unreachable
             # database must not keep another from being settled.
-            _SQL_SETTLE_FAILED = True
+            _SQL_SETTLE_FAILED.add(loc.name)
             continue
     return settled
