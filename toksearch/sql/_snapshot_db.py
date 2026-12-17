@@ -170,10 +170,11 @@ def _set_secret(duckdb, con, token, base):
             _redact(str(exc), token))) from None
 
 
-#: DuckDB's own catalog names. A database by one of them, or by a name that
-#: is not a plain identifier, keeps the default catalog: dbo.X and X still
-#: resolve, <database>.dbo.X does not.
-_RESERVED_CATALOGS = {"memory", "system", "temp", "main"}
+#: DuckDB's own catalog names, and dbo (a catalog dbo would make dbo.X
+#: ambiguous). A database by one of them, or by a name that is not a plain
+#: identifier, keeps the default catalog: dbo.X and X still resolve,
+#: <database>.dbo.X does not.
+_RESERVED_CATALOGS = {"memory", "system", "temp", "main", "dbo"}
 _CATALOG_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
@@ -182,7 +183,8 @@ def _catalog_for(manifest):
     name, so code_rundb.dbo.X resolves as on a SQL Server connected to
     code_rundb, or None for the default catalog."""
     db = (manifest.get("source") or {}).get("database") or ""
-    if _CATALOG_NAME.match(db) and db.lower() not in _RESERVED_CATALOGS:
+    if (isinstance(db, str) and _CATALOG_NAME.fullmatch(db)
+            and db.lower() not in _RESERVED_CATALOGS):
         return db
     return None
 
