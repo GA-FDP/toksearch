@@ -468,9 +468,8 @@ class MdsLocalSignal(Signal):
                     if store_path else self.treepath)
 
         tree = MdsTreeRegistry().open_tree(
-            self.treename, number, treepath=treepath, version=resolved)
-        # cleanup_shot gets the shot; the registry holds the tree by number.
-        self._shot_state[shot] = number
+            self.treename, number, treepath=treepath, version=resolved,
+            owner_shot=shot)
         node = tree.getNode(self.expression)
         results["data"] = node.data()
 
@@ -514,13 +513,12 @@ class MdsLocalSignal(Signal):
             "this environment", tree_number=tree_number)
 
     def cleanup_shot(self, shot: int):
-        """Close the tree for this shot, at the number it was opened as
+        """Close the tree for this shot
 
         Arguments:
             shot (int): The shot number to close the tree for
         """
-        MdsTreeRegistry().close_tree(self.treename,
-                                     self._shot_state.pop(shot, shot))
+        MdsTreeRegistry().close_tree(self.treename, shot)
 
     def cleanup_shot_key(self):
         """Trees are held per treename, so one close per treename is enough."""
@@ -1162,6 +1160,7 @@ class MdsTreeRegistry(object):
         if MdsTreeRegistry.__instance is None:
             MdsTreeRegistry.__instance = object.__new__(cls)
             MdsTreeRegistry.__instance._tree_map = {}
+            MdsTreeRegistry.__instance._owned = {}
         return MdsTreeRegistry.__instance
 
     def __getstate__(self):
@@ -1170,18 +1169,26 @@ class MdsTreeRegistry(object):
         # trees the pickling process still has open.
         state = dict(self.__dict__)
         state["_tree_map"] = {}
+        state["_owned"] = {}
         return state
 
     def __setstate__(self, state):
         # The receiving process keeps whatever trees it already had open.
         state = dict(state)
         state.pop("_tree_map", None)
+        state.pop("_owned", None)
         existing = self.__dict__.get("_tree_map")
+        owned = self.__dict__.get("_owned")
         self.__dict__.update(state)
         self.__dict__["_tree_map"] = {} if existing is None else existing
+        self.__dict__["_owned"] = {} if owned is None else owned
 
-    def open_tree(self, treename, shot, treepath=None, version=None):
+    def open_tree(self, treename, shot, treepath=None, version=None,
+                  owner_shot=None):
         """Open a tree, reusing one already open at the same version.
+
+        ``owner_shot`` names the shot whose cleanup should close this tree
+        when ``shot`` is a different number (a CAKE upload id).
 
         The version is part of the key because two versions of a shot are
         different data behind the same name. Keyed by shot alone, a pinned
@@ -1204,10 +1211,14 @@ class MdsTreeRegistry(object):
 
             self._tree_map[treename][(shot, version)] = tree
 
+        if owner_shot is not None and owner_shot != shot:
+            self._owned.setdefault((treename, owner_shot), set()).add(shot)
+
         return tree
 
     def reset(self):
         self._tree_map = {}
+        self._owned = {}
 
     def _open_tree(self, treename, shot, treepath):
         """treepath must be an MdsTreePathObject"""
@@ -1227,7 +1238,8 @@ class MdsTreeRegistry(object):
         """
         shots = self._tree_map.get(treename, {})
         if version is None:
-            keys = [k for k in list(shots.keys()) if k[0] == shot]
+            numbers = {shot} | self._owned.pop((treename, shot), set())
+            keys = [k for k in list(shots.keys()) if k[0] in numbers]
         else:
             keys = [(shot, version)]
 
