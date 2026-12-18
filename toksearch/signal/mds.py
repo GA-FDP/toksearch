@@ -444,11 +444,13 @@ class MdsLocalSignal(Signal):
             "treepath": treepath,
         }
 
-    def gather(self, shot, version=None, snapshot=None):
+    def gather(self, shot, version=None, snapshot=None, tree_shot=None):
         """Gather the data for a shot
 
         Arguments:
             shot (int): The shot number to gather the data for
+            tree_shot (int): Open the tree at this number instead of
+                ``shot``. The store version is still resolved by ``shot``.
 
         Returns:
             dict: A dictionary containing the data gathered for the signal. The dictionary
@@ -459,12 +461,16 @@ class MdsLocalSignal(Signal):
         """
         results = {}
 
-        resolved, store_path = self._store_path(shot, version, snapshot)
+        number = shot if tree_shot is None else tree_shot
+        resolved, store_path = self._store_path(shot, version, snapshot,
+                                                tree_number=number)
         treepath = (MdsTreePath(**{self.treename: store_path})
                     if store_path else self.treepath)
 
         tree = MdsTreeRegistry().open_tree(
-            self.treename, shot, treepath=treepath, version=resolved)
+            self.treename, number, treepath=treepath, version=resolved)
+        # cleanup_shot gets the shot; the registry holds the tree by number.
+        self._shot_state[shot] = number
         node = tree.getNode(self.expression)
         results["data"] = node.data()
 
@@ -489,7 +495,7 @@ class MdsLocalSignal(Signal):
 
         return results
 
-    def _store_path(self, shot, version, snapshot):
+    def _store_path(self, shot, version, snapshot, tree_number=None):
         """Resolve for this signal, taking the store root from the environment.
 
         A local read has no session to ask, so FDP_STORE_ROOT is the seam --
@@ -505,15 +511,16 @@ class MdsLocalSignal(Signal):
             self.treename, shot, version, snapshot,
             root, (root + "/views") if root else "",
             os.environ.get("default_tree_path", ""),
-            "this environment")
+            "this environment", tree_number=tree_number)
 
     def cleanup_shot(self, shot: int):
-        """Close the tree for this shot
+        """Close the tree for this shot, at the number it was opened as
 
         Arguments:
             shot (int): The shot number to close the tree for
         """
-        MdsTreeRegistry().close_tree(self.treename, shot)
+        MdsTreeRegistry().close_tree(self.treename,
+                                     self._shot_state.pop(shot, shot))
 
     def cleanup_shot_key(self):
         """Trees are held per treename, so one close per treename is enough."""

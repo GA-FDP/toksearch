@@ -889,3 +889,26 @@ class TestTreeNumberSplitsVersionFromFile(unittest.TestCase):
     def test_without_a_tree_number_the_shard_follows_the_shot(self):
         _, path = self.resolve()
         self.assertIn("/shared/efit-0/v5/", path)
+
+
+class TestLocalTreeShot(LocalPinTest):
+    def test_the_tree_opens_at_tree_shot_and_resolves_by_shot(self):
+        with self.assertRaises(Exception):
+            self.signal().gather(165920, version=2, tree_shot=16592007)
+        self.assertEqual(self.seen[-1]["shot"], 16592007)
+        self.assertEqual(self.seen[-1]["version"], 2)
+        self.assertIn("/165920/v2/", self.path())
+        self.assertEqual(
+            [c[1] for c in self.index.calls if c[0] == "shot"], [165920])
+
+    def test_without_tree_shot_nothing_changes(self):
+        self.gather(version=2)
+        self.assertEqual(self.seen[-1]["shot"], 165920)
+
+    def test_cleanup_closes_the_number_that_was_opened(self):
+        sig = self.signal()
+        sig._shot_state[165920] = 16592007
+        with mock.patch.object(MdsTreeRegistry, "close_tree") as close:
+            sig.cleanup_shot(165920)
+        close.assert_called_once_with("bci", 16592007)
+        self.assertNotIn(165920, sig._shot_state)
