@@ -912,3 +912,39 @@ class TestLocalTreeShot(LocalPinTest):
             sig.cleanup_shot(165920)
         close.assert_called_once_with("bci", 16592007)
         self.assertNotIn(165920, sig._shot_state)
+
+
+class TestRemoteTreeShot(PinTest):
+    def test_the_tree_opens_at_tree_shot_and_resolves_by_shot(self):
+        with self.assertRaises(Exception):
+            self.signal().gather(165920, version=2, tree_shot=16592007)
+        self.assertEqual(self.seen[-1]["shot"], 16592007)
+        self.assertEqual(self.seen[-1]["version"], 2)
+        self.assertIn("/165920/v2/", self.seen[-1]["tree_path"])
+
+    def test_without_tree_shot_nothing_changes(self):
+        self.gather(version=2)
+        self.assertEqual(self.seen[-1]["shot"], 165920)
+
+    def test_the_retry_keeps_tree_shot(self):
+        calls = {"n": 0}
+
+        def fail_once_then_capture(server, treename, shot, version=None,
+                                   tree_path=None):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise self.mds.MDSplusERROR("%MDSPLUS-E-ERROR, Error")
+            self.seen.append(dict(shot=shot, version=version))
+            raise RuntimeError("stop")
+
+        self._open.stop()
+        with mock.patch.object(MdsConnectionRegistry, "open_tree",
+                               side_effect=fail_once_then_capture):
+            with mock.patch.object(MdsConnectionRegistry, "disconnect"):
+                self.registry._connection_map["fdp://host/mdsip"] = self.conn
+                with self.assertRaises(Exception):
+                    self.signal().gather(165920, version=2,
+                                         tree_shot=16592007)
+        self._open.start()
+        self.assertEqual(calls["n"], 2)
+        self.assertEqual(self.seen[-1], dict(shot=16592007, version=2))

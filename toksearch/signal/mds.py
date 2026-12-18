@@ -914,7 +914,7 @@ class MdsRemoteSignal(Signal):
         return MdsConnectionRegistry().connect(self.server)
 
 
-    def gather(self, shot, version=None, snapshot=None):
+    def gather(self, shot, version=None, snapshot=None, tree_shot=None):
         """Gather the data for a shot, with one retry on MDSplusERROR.
 
         The mdsip server can leave per-connection state wedged after returning
@@ -929,6 +929,8 @@ class MdsRemoteSignal(Signal):
 
         Arguments:
             shot (int): The shot number to gather the data for
+            tree_shot (int): Open the tree at this number instead of
+                ``shot``. The store version is still resolved by ``shot``.
 
         Returns:
             dict: A dictionary containing the data gathered for the signal. The dictionary
@@ -938,7 +940,8 @@ class MdsRemoteSignal(Signal):
                 of the data and dimensions.
         """
         try:
-            return self._do_gather(shot, version=version, snapshot=snapshot)
+            return self._do_gather(shot, version=version, snapshot=snapshot,
+                                   tree_shot=tree_shot)
         except MDSplusERROR as e:
             _log.warning(
                 "MDSplusERROR on %s for shot=%s expr=%r (%s); "
@@ -949,7 +952,8 @@ class MdsRemoteSignal(Signal):
             # The record travels into the retry too. Dropping it here would
             # lose the pin exactly when a connection has been re-dialled,
             # which is the hardest case to notice.
-            return self._do_gather(shot, version=version, snapshot=snapshot)
+            return self._do_gather(shot, version=version, snapshot=snapshot,
+                                   tree_shot=tree_shot)
 
     def _gather_plan(self):
         """The expressions this signal needs, as (slot, name, expression).
@@ -1056,7 +1060,8 @@ class MdsRemoteSignal(Signal):
             setattr(connection, _VIEWS_ROOT, cached)
         return cached
 
-    def _store_path(self, registry, shot, version, snapshot):
+    def _store_path(self, registry, shot, version, snapshot,
+                    tree_number=None):
         """Resolve for this signal.
 
         The catalog is read from where THIS process can reach it, while the
@@ -1068,13 +1073,15 @@ class MdsRemoteSignal(Signal):
         return _resolve_store_path(
             self.treename, shot, version, snapshot,
             os.environ.get("FDP_STORE_ROOT", ""), views_root,
-            archives, self.server)
+            archives, self.server, tree_number=tree_number)
 
-    def _do_gather(self, shot, version=None, snapshot=None):
+    def _do_gather(self, shot, version=None, snapshot=None, tree_shot=None):
         registry = MdsConnectionRegistry()
-        resolved, tree_path = self._store_path(registry, shot, version, snapshot)
+        number = shot if tree_shot is None else tree_shot
+        resolved, tree_path = self._store_path(registry, shot, version,
+                                               snapshot, tree_number=number)
         connection = registry.open_tree(
-            self.server, self.treename, shot,
+            self.server, self.treename, number,
             version=resolved, tree_path=tree_path)
 
         plan = self._gather_plan()
