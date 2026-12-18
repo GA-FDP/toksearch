@@ -580,7 +580,8 @@ class LocalPinTest(unittest.TestCase):
     def tearDown(self):
         self.registry.reset()
 
-    def capture_open(self, treename, shot, treepath=None, version=None):
+    def capture_open(self, treename, shot, treepath=None, version=None,
+                     owner_shot=None):
         paths = dict(treepath.paths) if treepath is not None else {}
         self.seen.append(dict(treename=treename, shot=shot, version=version,
                               paths=paths))
@@ -906,13 +907,39 @@ class TestLocalTreeShot(LocalPinTest):
         self.gather(version=2)
         self.assertEqual(self.seen[-1]["shot"], 165920)
 
-    def test_cleanup_closes_the_number_that_was_opened(self):
-        sig = self.signal()
-        sig._shot_state[165920] = 16592007
-        with mock.patch.object(MdsTreeRegistry, "close_tree") as close:
-            sig.cleanup_shot(165920)
-        close.assert_called_once_with("bci", 16592007)
-        self.assertNotIn(165920, sig._shot_state)
+    def _gather_with_fake_trees(self, sigs_and_numbers):
+        self._open.stop()
+        self.addCleanup(self._open.start)
+        trees = {}
+
+        def fake_open(treename, shot, treepath):
+            trees[shot] = mock.Mock()
+            return trees[shot]
+
+        with mock.patch.object(MdsTreeRegistry, "_open_tree",
+                               side_effect=fake_open):
+            for sig, number in sigs_and_numbers:
+                try:
+                    sig.gather(165920, tree_shot=number)
+                except Exception:
+                    pass
+        return trees
+
+    def test_cleanup_closes_every_number_opened_for_the_shot(self):
+        sigs = [(self.signal(), 16592007), (self.signal(), 16592009),
+                (self.signal(), None)]
+        trees = self._gather_with_fake_trees(sigs)
+        self.assertEqual(set(trees), {16592007, 16592009, 165920})
+        MdsTreeRegistry().close_tree("bci", 165920)
+        for tree in trees.values():
+            tree.close.assert_called_once()
+        self.assertEqual(MdsTreeRegistry()._tree_map.get("bci"), {})
+        self.assertNotIn(("bci", 165920), MdsTreeRegistry()._owned)
+
+    def test_a_plain_gather_still_closes(self):
+        trees = self._gather_with_fake_trees([(self.signal(), None)])
+        MdsTreeRegistry().close_tree("bci", 165920)
+        trees[165920].close.assert_called_once()
 
 
 class TestRemoteTreeShot(PinTest):
