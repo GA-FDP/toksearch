@@ -697,11 +697,13 @@ class MdsSignal(Signal):
         )
 
 
-    def gather(self, shot, version=None, snapshot=None):
+    def gather(self, shot, version=None, snapshot=None, tree_shot=None):
         """Gather the data for a shot
         
         Arguments:
             shot (int): The shot number to gather the data for
+            tree_shot (int): Open the tree at this number instead of
+                ``shot``. The store version is still resolved by ``shot``.
 
         Returns:
             dict: A dictionary containing the data gathered for the signal. The dictionary
@@ -714,7 +716,8 @@ class MdsSignal(Signal):
         # instantiate, so dropping it here discards any version pin before it
         # can reach the signal that would honour it -- silently, because an
         # unpinned read of a real shot returns perfectly good data.
-        return self.sig.gather(shot, version=version, snapshot=snapshot)
+        return self.sig.gather(shot, version=version, snapshot=snapshot,
+                               tree_shot=tree_shot)
 
 
     def cleanup_shot(self, shot: int):

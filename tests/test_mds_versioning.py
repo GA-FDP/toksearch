@@ -730,7 +730,7 @@ class TestTheWrapperForwardsThePin(unittest.TestCase):
         sig = self.signal()
         seen = {}
 
-        def capture(shot, version=None, snapshot=None):
+        def capture(shot, version=None, snapshot=None, tree_shot=None):
             seen.update(shot=shot, version=version, snapshot=snapshot)
             return {"data": None}
 
@@ -745,13 +745,14 @@ class TestTheWrapperForwardsThePin(unittest.TestCase):
         with mock.patch.object(sig.sig, "gather",
                                return_value={"data": None}) as inner:
             sig.gather(165920)
-        inner.assert_called_once_with(165920, version=None, snapshot=None)
+        inner.assert_called_once_with(165920, version=None, snapshot=None,
+                                      tree_shot=None)
 
     def test_the_local_wrapper_forwards_too(self):
         sig = self.signal(location="/some/tree/path")
         seen = {}
 
-        def capture(shot, version=None, snapshot=None):
+        def capture(shot, version=None, snapshot=None, tree_shot=None):
             seen.update(version=version)
             return {"data": None}
 
@@ -948,3 +949,21 @@ class TestRemoteTreeShot(PinTest):
         self._open.start()
         self.assertEqual(calls["n"], 2)
         self.assertEqual(self.seen[-1], dict(shot=16592007, version=2))
+
+
+class TestMdsSignalForwardsTreeShot(unittest.TestCase):
+    def test_forwarded(self):
+        from toksearch.signal.mds import MdsSignal
+        sig = MdsSignal(r"\bci::top", "bci", location="/some/path")
+        with mock.patch.object(sig.sig, "gather", return_value={}) as g:
+            sig.gather(165920, version=2, snapshot="s", tree_shot=16592007)
+        g.assert_called_once_with(165920, version=2, snapshot="s",
+                                  tree_shot=16592007)
+
+    def test_omitted_is_none(self):
+        from toksearch.signal.mds import MdsSignal
+        sig = MdsSignal(r"\bci::top", "bci", location="/some/path")
+        with mock.patch.object(sig.sig, "gather", return_value={}) as g:
+            sig.gather(165920)
+        g.assert_called_once_with(165920, version=None, snapshot=None,
+                                  tree_shot=None)
