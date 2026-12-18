@@ -198,7 +198,7 @@ def _store_index(store_root):
 
 
 def _resolve_store_path(treename, shot, version, snapshot, catalog_root,
-                        views_root, fallback, subject):
+                        views_root, fallback, subject, tree_number=None):
     """The version to open, and the search path that selects it.
 
     Takes TWO roots, and they are genuinely different things:
@@ -220,6 +220,11 @@ def _resolve_store_path(treename, shot, version, snapshot, catalog_root,
     Shared by both transports, so there is one definition of what a pin
     means. Returns ``(None, None)`` when there is no pin and no version to
     resolve, leaving a deployment without a store exactly as it was.
+
+    ``tree_number`` is the number the tree file carries, when that is not the
+    shot: a CAKE tree is ``efit_<upload id>`` under its real shot. The version
+    and the per-shot path follow ``shot``; the shared shard follows the file's
+    own number, which is where an upload with no shot was filed.
     """
     pinned = version is not None or snapshot is not None
 
@@ -272,7 +277,7 @@ def _resolve_store_path(treename, shot, version, snapshot, catalog_root,
     # apply to it -- only the snapshot does. Every tree has a shard, since a
     # model tree has no shot to belong to, so a hit here is ordinary rather
     # than evidence that the tree is a shared one.
-    shard = shard_key(treename, shot)
+    shard = shard_key(treename, shot if tree_number is None else tree_number)
 
     # A saved snapshot names its shards explicitly, and that beats the
     # catalog's answer. Without this a replay reads the right DATA and

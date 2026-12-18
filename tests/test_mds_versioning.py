@@ -857,3 +857,35 @@ class TestAnUnsatisfiableRunPinIsRefused(unittest.TestCase):
         # every not-yet-ingested shot into an error.
         os.environ["FDP_STORE_CATALOG"] = "catalog_real"
         self.assertEqual(self._resolve("SHOT_NOT_IN_CATALOG"), (None, None))
+
+
+class TestTreeNumberSplitsVersionFromFile(unittest.TestCase):
+    """A CAKE tree is named by its upload id but versioned by its shot."""
+
+    def setUp(self):
+        self.index = FakeIndex(shots={204352: 3},
+                               shards={"efit-20": 2, "efit-0": 5})
+        p = mock.patch.object(mds_module, "_store_index",
+                              return_value=self.index)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def resolve(self, **kw):
+        return mds_module._resolve_store_path(
+            "efit", 204352, None, None, "root", "/views", "", "test", **kw)
+
+    def test_version_and_shot_path_follow_the_shot(self):
+        version, path = self.resolve(tree_number=20435207)
+        self.assertEqual(version, 3)
+        self.assertIn("/shots/2043/204352/v3/", path)
+        self.assertEqual(
+            [c[1] for c in self.index.calls if c[0] == "shot"], [204352])
+
+    def test_the_shard_follows_the_tree_number(self):
+        _, path = self.resolve(tree_number=20435207)
+        self.assertIn("/shared/efit-20/v2/", path)
+        self.assertNotIn("/shared/efit-0/", path)
+
+    def test_without_a_tree_number_the_shard_follows_the_shot(self):
+        _, path = self.resolve()
+        self.assertIn("/shared/efit-0/v5/", path)
