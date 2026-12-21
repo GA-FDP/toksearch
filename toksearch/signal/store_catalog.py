@@ -59,6 +59,12 @@ SCHEMAS = ("fdp-snapshot/1", "fdp-snapshot/2")
 # module; it is what the backends make true.
 _PINNED_THIS_PROCESS = False
 
+# The same, per named device: a pipeline for a device other than the default
+# pins that device's catalog under FDP_DEV_<DEV>_FDP_STORE_CATALOG. The
+# pinned value also rides to the workers inside the pipeline's device
+# settings, because reused workers never see a later export.
+_PINNED_DEVICES = set()
+
 
 class SnapshotFileError(Exception):
     """A saved-snapshot file that cannot be replayed.
@@ -101,7 +107,7 @@ def _resolve(store_root):
     return StoreIndex(store_root).current_snapshot
 
 
-def pin_run(catalog=None):
+def pin_run(catalog=None, settings=None):
     """Settle this run's catalog and export it. Returns it, or None.
 
     Precedence, most specific first:
@@ -119,7 +125,14 @@ def pin_run(catalog=None):
     install without ptdata reads no store, and an origin that cannot be
     reached will raise a real error, with real context, at the first fetch.
     Nothing was asked for, so nothing is refused.
+
+    ``settings`` naming a device pins that device's catalog instead (see
+    ``_pin_device_run``); None or the default device behaves exactly as
+    before.
     """
+    if settings is not None and settings.device is not None:
+        return _pin_device_run(catalog, settings)
+
     global _PINNED_THIS_PROCESS
 
     if os.environ.get(OLD_VAR, ""):
@@ -176,6 +189,51 @@ def pin_run(catalog=None):
 
     os.environ[VAR] = resolved
     _PINNED_THIS_PROCESS = True
+    return resolved
+
+
+def _pin_device_run(catalog, settings):
+    """``pin_run`` for a named device: the same precedence and the same
+    one-catalog rule, under ``FDP_DEV_<DEV>_FDP_STORE_CATALOG`` and that
+    device's store root. The default device's raw pin is never touched."""
+    from fdp_schema.devenv import env_prefix
+
+    var = env_prefix(settings.device) + VAR
+    existing = os.environ.get(var, "")
+
+    if catalog:
+        if existing and existing != catalog:
+            if settings.device in _PINNED_DEVICES:
+                raise CatalogConflict(
+                    "an earlier run in this process is already pinned to {!r} "
+                    "for {}, and this one asks for {!r}. A process reads one "
+                    "catalog per device; run one process per catalog.".format(
+                        existing, settings.device, catalog))
+            raise CatalogConflict(
+                "this run is pinned to {!r} by {} and to {!r} in code; they "
+                "cannot both be honoured. Drop one.".format(existing, var, catalog))
+        os.environ[var] = catalog
+        _PINNED_DEVICES.add(settings.device)
+        return catalog
+
+    if existing:
+        return existing
+
+    root = settings.get("FDP_STORE_ROOT") or ""
+    if not root:
+        return None
+
+    try:
+        resolved = _resolve(root)
+    except Exception:
+        # The cannot-fail contract of pin_run: the first fetch raises with context.
+        return None
+
+    if not resolved:
+        return None
+
+    os.environ[var] = resolved
+    _PINNED_DEVICES.add(settings.device)
     return resolved
 
 
