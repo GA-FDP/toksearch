@@ -333,12 +333,10 @@ class SnapshotConnection:
         with self._lock:
             if self._token_seen != started_with:
                 return True
-            if auth.env == "BEARER_TOKEN":
-                from ..device import DEFAULT, DeviceSettings
-                settings = DeviceSettings(self._device) if self._device else DEFAULT
-                new = settings.token() or ""
-            else:
-                new = os.environ.get(auth.env, "")
+            try:
+                new = token_for(self._locator, device=self._device)
+            except SnapshotError:
+                return False
             if not new or new == self._token_seen:
                 return False
             import duckdb
