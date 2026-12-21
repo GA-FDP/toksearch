@@ -16,4 +16,4 @@ The canonical backend documentation lives in the `toksearch` package docstring.
 
 Access it with: `help(toksearch)` or `python -c "help(toksearch)"`
 
-Covers: serial, multiprocessing, Ray, and Spark backends; decision guide; RecordSet iteration; and pandas DataFrame conversion.
+Covers: serial, multiprocessing, Ray, and Spark backends (tokens on a Ray cluster without a shared home: see "Reading another device"); decision guide; RecordSet iteration; and pandas DataFrame conversion.

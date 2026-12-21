@@ -16,4 +16,4 @@ The canonical Pipeline documentation lives in the `toksearch` package docstring.
 
 Access it with: `help(toksearch)` or `python -c "help(toksearch)"`
 
-Covers: Pipeline creation, fetch/map/where/keep, Records, signal data format, error handling, backends, datasets, alignment, working with results (DataFrame conversion), and critical API gotchas.
+Covers: Pipeline creation, reading another device (device=), fetch/map/where/keep, Records, signal data format, error handling, backends, datasets, alignment, working with results (DataFrame conversion), and critical API gotchas.
