@@ -29,6 +29,7 @@ from typing import Optional, Tuple
 
 from fdp_schema.devenv import (
     DEFAULT_VAR,
+    PREFIX,
     TOKEN,
     device_env,
     env_prefix,
@@ -139,6 +140,16 @@ DEFAULT = DeviceSettings()
 # own scope inside its record's scope does not deadlock.
 _LOCK = threading.RLock()
 
+
+def _fresh_lock():
+    global _LOCK
+    _LOCK = threading.RLock()
+
+
+# A child forked while another thread held the lock would otherwise inherit it
+# held forever. _ACTIVE is kept: the child still has the scope's environment.
+os.register_at_fork(after_in_child=_fresh_lock)
+
 # The named devices whose scopes this process is inside, outermost first.
 _ACTIVE = []
 
@@ -146,7 +157,24 @@ _ALWAYS_MANAGED = frozenset({"MDS_PATH", TOKEN, CATALOG})
 
 
 def _managed(name):
+    # Lowercase "_path" only: MDSplus tree variables are lowercase, and an
+    # uppercase match would catch LD_LIBRARY_PATH and the like. FDP_DEV_*
+    # names are where the settings come from and must survive every scope.
+    if name.startswith(PREFIX):
+        return False
     return name.endswith("_path") or name in _ALWAYS_MANAGED
+
+
+def _check_nested(outer, inner):
+    if outer.device != inner.device:
+        raise RuntimeError(
+            "a {!r} read inside a {!r} scope; a pipeline reads one "
+            "device".format(inner.device, outer.device))
+    a, b = outer.get(CATALOG), inner.get(CATALOG)
+    if a and b and a != b:
+        raise RuntimeError(
+            "a {!r} scope pinned to catalog {!r} inside one pinned to "
+            "{!r}".format(inner.device, b, a))
 
 
 @contextmanager
@@ -158,22 +186,31 @@ def native_env(settings):
     StoreIndex reads ``FDP_STORE_CATALOG`` when it is built. For a named
     device those names are set from its settings, any of them the device
     does not supply are removed (d3d's ``efit01_path`` must not reach a
-    C-Mod open), and all are restored exactly on exit. The default device
-    changes nothing.
+    C-Mod open), and all are restored exactly on exit. Only lowercase
+    ``*_path`` names are managed, never uppercase ``*_PATH`` system
+    variables, and never the ``FDP_DEV_*`` names the settings come from.
 
     Held under a process-wide lock. A nested scope for the same device does
-    nothing; one for another device raises, because a pipeline reads one
-    device.
+    nothing (it raises if both pin different catalogs), also from a thread
+    started inside the outer scope; one for another device raises, because
+    a pipeline reads one device.
+
+    The default device changes nothing and takes no lock, so a process
+    should not read the default device from one thread while another
+    thread holds a named scope.
     """
     if settings.device is None:
         yield
         return
+    # Unlocked read: an entry for this device was pushed by a scope that
+    # outlives the threads it started, so it cannot vanish under them.
+    if _ACTIVE and _ACTIVE[-1].device == settings.device:
+        _check_nested(_ACTIVE[-1], settings)
+        yield
+        return
     with _LOCK:
         if _ACTIVE:
-            if _ACTIVE[-1].device != settings.device:
-                raise RuntimeError(
-                    "a {!r} read inside a {!r} scope; a pipeline reads one "
-                    "device".format(settings.device, _ACTIVE[-1].device))
+            _check_nested(_ACTIVE[-1], settings)
             yield
             return
         want = {k: v for k, v in settings.values if _managed(k)}
