@@ -2,6 +2,7 @@
 # Licensed under the Apache License, Version 2.0.
 
 import os
+import pickle
 import unittest
 from unittest import mock
 
@@ -58,6 +59,24 @@ class TestTransport(unittest.TestCase):
         self.assertEqual(bound.sig.expression, r"\ip")
         self.assertEqual(bound.spec()["device"], "cmod")
 
+
+    def test_a_bound_signal_survives_pickling(self):
+        with _d3d_env():
+            sig = MdsSignal(r"\ip", "magnetics", location="pelican",
+                            dims=("times", "r"), data_order=("r", "times"),
+                            fetch_units=False)
+            bound = pickle.loads(pickle.dumps(sig.bind(CMOD)))
+        self.assertIsInstance(bound.sig, MdsLocalSignal)
+        self.assertEqual(bound.location, "pelican")
+        self.assertEqual(tuple(bound.dims), ("times", "r"))
+        self.assertEqual(tuple(bound.data_order), ("r", "times"))
+        self.assertFalse(bound.with_units)
+        self.assertEqual(tuple(bound.sig.dims), ("times", "r"))
+        self.assertEqual(tuple(bound.sig.data_order), ("r", "times"))
+        self.assertFalse(bound.sig.with_units)
+        self.assertEqual(bound.settings.device, "cmod")
+        self.assertEqual(bound.sig.settings.device, "cmod")
+        self.assertEqual(bound.spec()["device"], "cmod")
 
 class TestStorePath(unittest.TestCase):
     def test_a_named_device_ignores_the_raw_store_root(self):
