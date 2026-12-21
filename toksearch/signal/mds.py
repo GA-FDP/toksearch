@@ -87,6 +87,7 @@ from .store_path import (
     shared_tree_paths,
     shot_tree_paths,
 )
+from ..device import DEFAULT, DeviceSettings
 from ..utilities.utilities import set_env
 
 _log = logging.getLogger(__name__)
@@ -504,12 +505,12 @@ class MdsLocalSignal(Signal):
         default_tree_path is the fallback, since setting <tree>_path overrides
         it for this tree and it would otherwise disappear.
         """
-        root = os.environ.get("FDP_STORE_ROOT", "")
+        root = self.settings.get("FDP_STORE_ROOT") or ""
         # A local read opens the tree itself, so the two roots coincide.
         return _resolve_store_path(
             self.treename, shot, version, snapshot,
             root, (root + "/views") if root else "",
-            os.environ.get("default_tree_path", ""),
+            self.settings.get("default_tree_path") or "",
             "this environment", tree_number=tree_number)
 
     def cleanup_shot(self, shot: int):
@@ -539,6 +540,7 @@ class MdsSignal(Signal):
         dims: Iterable[str] = ("times",),
         data_order: Optional[Iterable[str]] = None,
         fetch_units: bool = True,
+        device: Optional[str] = None,
     ):
         """Create a signal object that fetches data from an MDSplus tree
 
@@ -583,16 +585,32 @@ class MdsSignal(Signal):
                 as dims.
             fetch_units: See documentation for the Signal class. Defaults 
                 to True.
+            device: The device to read, by its fdp name (e.g. 'cmod'). None
+                reads the default device. Inside a Pipeline the pipeline's
+                device decides, and a different one here is an error.
         """
         super().__init__()
 
+        if device is not None:
+            self.device = device
+            # Eager, unlike Signal.settings: the transport choice below needs it.
+            self._settings = DeviceSettings.resolve(device)
+
         self.location = location
         self.sig = self.create_local_or_remote_signal(
-            expression, treename, location, dims=dims, data_order=data_order, fetch_units=fetch_units
+            expression, treename, location, settings=self.settings,
+            dims=dims, data_order=data_order, fetch_units=fetch_units
         )
         self.dims = self.sig.dims
         self.data_order = self.sig.data_order
         self.with_units = self.sig.with_units
+
+    def _rebind(self):
+        """Choose the transport again, for the device this copy is bound to."""
+        self.sig = self.create_local_or_remote_signal(
+            self.sig.expression, self.sig.treename, self.location,
+            settings=self._settings, dims=self.dims,
+            data_order=self.data_order, fetch_units=self.with_units)
 
     def _spec_fields(self):
         # MdsSignal itself never stores expression/treename -- __init__ hands
@@ -609,11 +627,22 @@ class MdsSignal(Signal):
         }
 
     @classmethod
-    def create_local_or_remote_signal(cls, expression, treename, location, **kwargs):
+    def create_local_or_remote_signal(cls, expression, treename, location,
+                                      settings=None, **kwargs):
         """Create either an MdsLocalSignal or MdsRemoteSignal object based on the location
 
-        See the docs for the MdsSignal class for more information on the arguments
+        See the docs for the MdsSignal class for more information on the arguments.
+        ``settings`` is the device to read (default: the default device);
+        the location rules read that device's variables.
         """
+        if settings is None:
+            settings = DEFAULT
+        sig = cls._choose_signal(expression, treename, location, settings, **kwargs)
+        sig._settings = settings
+        return sig
+
+    @classmethod
+    def _choose_signal(cls, expression, treename, location, settings, **kwargs):
 
         if location == "pelican":
             # The thick client over default_tree_path, even where the device
@@ -626,16 +655,16 @@ class MdsSignal(Signal):
             path_kwargs = {}
 
             tree_var = MdsTreePath.variable_name(treename)
-            mdsip_url = os.getenv("FDP_MDSIP_URL")
+            mdsip_url = settings.get("FDP_MDSIP_URL")
 
             # A per-tree path is an explicit override and wins. Otherwise
             # the device's relay, set by `fdp run`: TDI runs next to the
             # data, which is far faster than reading tree files here.
-            if os.getenv(tree_var) is None and mdsip_url:
+            if settings.get(tree_var) is None and mdsip_url:
                 return MdsRemoteSignal(expression, treename, mdsip_url,
                                        **kwargs)
 
-            if (os.getenv(tree_var, None) is None) and (os.getenv("default_tree_path", None) is None):
+            if (settings.get(tree_var) is None) and (settings.get("default_tree_path") is None):
                 print(f"Warning, neither {tree_var} or default_tree_path are set")
 
 
@@ -646,8 +675,8 @@ class MdsSignal(Signal):
                         # same way an explicit location= would be, so that
                         # pointing a whole workflow at a server through the
                         # environment behaves like pointing one signal at it.
-                        return cls.create_local_or_remote_signal(
-                            expression, treename, default_location, **kwargs
+                        return cls._choose_signal(
+                            expression, treename, default_location, settings, **kwargs
                         )
                     path_kwargs = {treename: default_location}
 
@@ -1073,7 +1102,7 @@ class MdsRemoteSignal(Signal):
         views_root, archives = self._sandbox_env(registry.connect(self.server))
         return _resolve_store_path(
             self.treename, shot, version, snapshot,
-            os.environ.get("FDP_STORE_ROOT", ""), views_root,
+            self.settings.get("FDP_STORE_ROOT") or "", views_root,
             archives, self.server, tree_number=tree_number)
 
     def _do_gather(self, shot, version=None, snapshot=None, tree_shot=None):
