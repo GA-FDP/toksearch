@@ -88,6 +88,20 @@ class TestDevicePlumbing(unittest.TestCase):
                                           "FDP_STORE_CATALOG": "catalog_d3d"}):
             self.assertIsNone(snapshot.catalog_pairing("cmoddb", None, settings=cmod))
 
+    def test_catalog_pairing_uses_the_devices_root_and_pin(self):
+        local = Path(tempfile.mkdtemp())
+        meta = local / "catalog" / "catalog_cmod" / "meta.json"
+        meta.parent.mkdir(parents=True)
+        meta.write_text(json.dumps({"sql_snapshots": {"cmoddb": "cmoddb_7"}}))
+        with mock.patch.dict(os.environ, {
+                "FDP_STORE_ROOT": "file:///nonexistent",
+                "FDP_STORE_CATALOG": "catalog_d3d",
+                "FDP_DEV_CMOD_FDP_STORE_ROOT": local.as_uri(),
+                "FDP_DEV_CMOD_FDP_STORE_CATALOG": "catalog_cmod"}):
+            cmod = DeviceSettings.resolve("cmod")
+            self.assertEqual(snapshot.catalog_pairing("cmoddb", None, settings=cmod),
+                             "cmoddb_7")
+
 
 if __name__ == "__main__":
     unittest.main()
