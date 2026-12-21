@@ -22,6 +22,8 @@ scope reads it in the worker, from the environment or from ``~/.fdp``.
 """
 
 import os
+import threading
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Optional, Tuple
 
@@ -131,3 +133,65 @@ class DeviceSettings:
 
 
 DEFAULT = DeviceSettings()
+
+
+# One process-wide lock: os.environ is process-wide. Reentrant, so a signal's
+# own scope inside its record's scope does not deadlock.
+_LOCK = threading.RLock()
+
+# The named devices whose scopes this process is inside, outermost first.
+_ACTIVE = []
+
+_ALWAYS_MANAGED = frozenset({"MDS_PATH", TOKEN, CATALOG})
+
+
+def _managed(name):
+    return name.endswith("_path") or name in _ALWAYS_MANAGED
+
+
+@contextmanager
+def native_env(settings):
+    """Show the native libraries *settings*' device for the duration.
+
+    MDSplus re-reads ``default_tree_path``, ``<tree>_path`` and the token on
+    every open, mdsip-fdp reads the token when it dials, and ptdata's
+    StoreIndex reads ``FDP_STORE_CATALOG`` when it is built. For a named
+    device those names are set from its settings, any of them the device
+    does not supply are removed (d3d's ``efit01_path`` must not reach a
+    C-Mod open), and all are restored exactly on exit. The default device
+    changes nothing.
+
+    Held under a process-wide lock. A nested scope for the same device does
+    nothing; one for another device raises, because a pipeline reads one
+    device.
+    """
+    if settings.device is None:
+        yield
+        return
+    with _LOCK:
+        if _ACTIVE:
+            if _ACTIVE[-1].device != settings.device:
+                raise RuntimeError(
+                    "a {!r} read inside a {!r} scope; a pipeline reads one "
+                    "device".format(settings.device, _ACTIVE[-1].device))
+            yield
+            return
+        want = {k: v for k, v in settings.values if _managed(k)}
+        token = settings.token()
+        if token:
+            want[TOKEN] = token
+        drop = ({k for k in os.environ if _managed(k)} | _ALWAYS_MANAGED) - set(want)
+        saved = {k: os.environ.get(k) for k in set(want) | drop}
+        _ACTIVE.append(settings)
+        try:
+            for k in drop:
+                os.environ.pop(k, None)
+            os.environ.update(want)
+            yield
+        finally:
+            _ACTIVE.pop()
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
