@@ -235,21 +235,22 @@ def _notice_once(name, sid, base_url):
         SnapshotNotice, stacklevel=4)
 
 
-def connect(locator, snapshot=None):
+def connect(locator, snapshot=None, device=None):
     """A DB-API-shaped connection to one snapshot of `locator`'s database.
 
     Resolves the snapshot (`resolve`), fetches and validates its manifest,
     opens DuckDB over the manifest's Parquet files and returns a
     SnapshotConnection. Bytes are never checked against the manifest's
     hashes here -- a range read cannot hash a file; `fdp snapshot verify`
-    does that.
+    does that. `device` is the device whose token to use (default: the
+    default device).
     """
     duckdb = _import_duckdb()
-    token = token_for(locator)           # before resolve_base: no HTTP without it
+    token = token_for(locator, device=device)           # before resolve_base: no HTTP without it
     base = resolve_base(locator.base_url)
     pinned_before = locator.name in _pinned
     exported_before = os.environ.get(env_var(locator.name))
-    sid = resolve(locator, snapshot=snapshot, token=token)
+    sid = resolve(locator, snapshot=snapshot, token=token, device=device)
     try:
         manifest = fetch_manifest(base, sid, token)
     except SnapshotError:
@@ -264,14 +265,17 @@ def connect(locator, snapshot=None):
     con = _open_duckdb(duckdb, token, base)
     catalog = _define_views(con, base, sid, manifest)
     _notice_once(locator.name, sid, locator.base_url)
-    return SnapshotConnection(con, sid, manifest, locator, base, token, catalog=catalog)
+    return SnapshotConnection(con, sid, manifest, locator, base, token, catalog=catalog,
+                              device=device)
 
 
 class SnapshotConnection:
     """What `connect` returns. The shape pd.read_sql and `with` expect."""
 
-    def __init__(self, con, sid, manifest, locator, base, token=None, catalog=None):
+    def __init__(self, con, sid, manifest, locator, base, token=None, catalog=None,
+                 device=None):
         self._con = con
+        self._device = device
         self._catalog = catalog
         self._sid = sid
         self.snapshot = sid
@@ -329,7 +333,12 @@ class SnapshotConnection:
         with self._lock:
             if self._token_seen != started_with:
                 return True
-            new = os.environ.get(auth.env, "")
+            if auth.env == "BEARER_TOKEN":
+                from ..device import DEFAULT, DeviceSettings
+                settings = DeviceSettings(self._device) if self._device else DEFAULT
+                new = settings.token() or ""
+            else:
+                new = os.environ.get(auth.env, "")
             if not new or new == self._token_seen:
                 return False
             import duckdb
