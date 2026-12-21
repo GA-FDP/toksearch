@@ -20,6 +20,12 @@ def _tree_path(rec):
     rec["tree_path"] = os.environ.get("default_tree_path")
 
 
+def _worker_env(rec):
+    rec["pid"] = os.getpid()
+    rec["tree_path"] = os.environ.get("default_tree_path")
+    rec["catalog"] = os.environ.get("FDP_STORE_CATALOG")
+
+
 class _EnvSignal(Signal):
     def __init__(self):
         super().__init__()
@@ -144,6 +150,46 @@ class TestScope(PipelineDeviceCase):
     def test_compute_shot(self):
         _, cmod = self._pipes()
         self.assertEqual(cmod.compute_shot(1160930033)["tree_path"], CMOD_PATH)
+
+
+class TestReusedWorker(PipelineDeviceCase):
+    """A loky worker runs a named-device run, then a default one."""
+
+    def setUp(self):
+        super().setUp()
+        env = mock.patch.dict(os.environ, {"FDP_STORE_CATALOG": "catalog_d3d"})
+        env.start()
+        self.addCleanup(env.stop)
+        # Spawn fresh workers inside this test's environment, so the default
+        # run has a known raw value to come back to. num_workers=1 would run
+        # in-process (joblib's sequential backend), so two workers it is.
+        from joblib.externals.loky import get_reusable_executor
+        get_reusable_executor().shutdown(wait=True)
+
+    def _run(self, pipe):
+        pipe.map(_worker_env)
+        return list(pipe.compute_multiprocessing(num_workers=2))
+
+    def test_default_run_after_cmod_sees_the_raw_values(self):
+        cmod = self._run(Pipeline([1160930033, 1160930034], device="cmod"))
+        (d,) = self._run(Pipeline([198873]))
+        self.assertEqual(len(cmod), 2)
+        for c in cmod:
+            self.assertNotEqual(c["pid"], os.getpid())
+            self.assertEqual(c["tree_path"], CMOD_PATH)
+            self.assertIsNone(c["catalog"])
+        self.assertNotEqual(d["pid"], os.getpid())
+        self.assertEqual(d["tree_path"], D3D_PATH)
+        self.assertEqual(d["catalog"], "catalog_d3d")
+
+    def test_the_device_catalog_reaches_the_worker(self):
+        with mock.patch.dict(os.environ,
+                             {"FDP_DEV_CMOD_FDP_STORE_CATALOG": "catalog_x"}):
+            (c,) = self._run(Pipeline([1160930033], device="cmod"))
+        self.assertNotEqual(c["pid"], os.getpid())
+        self.assertEqual(c["catalog"], "catalog_x")
+        self.assertEqual(c["tree_path"], CMOD_PATH)
+        self.assertEqual(os.environ["FDP_STORE_CATALOG"], "catalog_d3d")
 
 
 class TestProvenance(PipelineDeviceCase):
