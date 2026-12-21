@@ -214,7 +214,9 @@ def _enter(settings, token):
             _STATE["catalog"] = catalog
         else:
             active = _STATE["catalog"]
-            if active and catalog and active != catalog:
+            # A pin the active scope lacks cannot be applied without
+            # changing the env under the other holders.
+            if catalog and catalog != active:
                 raise RuntimeError(
                     "a {!r} scope pinned to catalog {!r} while one pinned to "
                     "{!r} is active".format(settings.device, catalog, active))
@@ -247,8 +249,9 @@ def native_env(settings):
     the settings come from.
 
     One device is active per process at a time. Scopes for the active
-    device, nested or from other threads, share its environment; two that
-    pin different catalogs raise. A scope for another device waits until
+    device, nested or from other threads, share its environment. One that
+    pins a catalog the active scope does not (another, or none) raises;
+    one without a pin is always allowed. A scope for another device waits until
     the active one is idle, unless the same thread already holds a scope,
     which raises: a pipeline reads one device.
 
