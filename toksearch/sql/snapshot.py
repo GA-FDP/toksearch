@@ -100,7 +100,12 @@ def token_for(locator, device=None):
     if auth.env == "BEARER_TOKEN":
         from ..device import DEFAULT, DeviceSettings
         settings = DeviceSettings(device) if device else DEFAULT
-        token = settings.token() or ""
+        token = settings.token()
+        if not token:
+            raise SnapshotError(
+                "no valid bearer token for {} (BEARER_TOKEN unset or expired); "
+                "run `fdp login`, or run under `fdp run`".format(
+                    "device {}".format(device) if device else "the default device"))
     else:
         token = os.environ.get(auth.env, "")
     if not token:
