@@ -136,37 +136,21 @@ class DeviceSettings:
 DEFAULT = DeviceSettings()
 
 
-# os.environ is process-wide, so one device's scope is active at a time. Any
-# number of threads may hold scopes for that device together; the env is
-# applied when the first enters and restored when the last leaves. The
-# condition's lock is held only while entering and leaving, never across the
-# caller's reads.
-_COND = threading.Condition(threading.RLock())
-
-# The active device (None when idle), how many scopes hold it, its catalog
-# pin and the previous values of the names it touched.
-_STATE = {"device": None, "count": 0, "catalog": None, "saved": {}}
-
-# How many scopes the current thread holds.
-_LOCAL = threading.local()
-
-
-def _depth():
-    return getattr(_LOCAL, "depth", 0)
-
-
-def _after_fork_in_child():
-    # The parent's lock may have been held by a thread the child does not
-    # have. _STATE is kept: a child forked inside a scope still has that
-    # device's environment.
-    global _COND, _LOCAL
-    _COND = threading.Condition(threading.RLock())
-    _LOCAL = threading.local()
-
-
-os.register_at_fork(after_in_child=_after_fork_in_child)
-
 _ALWAYS_MANAGED = frozenset({"MDS_PATH", TOKEN, CATALOG})
+
+# Guards only the check-and-set at entry and exit, never the caller's reads.
+_LOCK = threading.Lock()
+
+# The one active named-device scope, or None.
+_ACTIVE = None
+
+
+@dataclass
+class _Scope:
+    device: str
+    owner: int
+    saved: dict
+    depth: int = 1
 
 
 def _managed(name):
@@ -178,18 +162,6 @@ def _managed(name):
     return name.endswith("_path") or name in _ALWAYS_MANAGED
 
 
-def _apply(settings, token):
-    want = {k: v for k, v in settings.values if _managed(k)}
-    if token:
-        want[TOKEN] = token
-    drop = ({k for k in os.environ if _managed(k)} | _ALWAYS_MANAGED) - set(want)
-    saved = {k: os.environ.get(k) for k in set(want) | drop}
-    for k in drop:
-        os.environ.pop(k, None)
-    os.environ.update(want)
-    return saved
-
-
 def _restore(saved):
     for k, v in saved.items():
         if v is None:
@@ -198,72 +170,71 @@ def _restore(saved):
             os.environ[k] = v
 
 
-def _enter(settings, token):
-    with _COND:
-        while (_STATE["device"] is not None
-               and _STATE["device"] != settings.device):
-            if _depth():
-                raise RuntimeError(
-                    "a {!r} read inside a {!r} scope; a pipeline reads one "
-                    "device".format(settings.device, _STATE["device"]))
-            _COND.wait()
-        catalog = settings.get(CATALOG)
-        if _STATE["device"] is None:
-            _STATE["saved"] = _apply(settings, token)
-            _STATE["device"] = settings.device
-            _STATE["catalog"] = catalog
+def _apply(settings):
+    want = {k: v for k, v in settings.values if _managed(k)}
+    token = settings.token()
+    if token:
+        want[TOKEN] = token
+    drop = ({k for k in os.environ if _managed(k)} | _ALWAYS_MANAGED) - set(want)
+    saved = {k: os.environ.get(k) for k in set(want) | drop}
+    try:
+        for k in drop:
+            os.environ.pop(k, None)
+        for k, v in want.items():
+            os.environ[k] = v
+    except BaseException:
+        _restore(saved)
+        raise
+    return saved
+
+
+def _enter(settings):
+    global _ACTIVE
+    me = threading.get_ident()
+    with _LOCK:
+        if _ACTIVE is None:
+            _ACTIVE = _Scope(settings.device, me, _apply(settings))
+        elif _ACTIVE.owner != me:
+            raise RuntimeError(
+                "device scopes are single-threaded: a {!r} scope is active "
+                "in another thread".format(_ACTIVE.device))
+        elif _ACTIVE.device != settings.device:
+            raise RuntimeError(
+                "a {!r} read inside a {!r} scope; a pipeline reads one "
+                "device".format(settings.device, _ACTIVE.device))
         else:
-            active = _STATE["catalog"]
-            # A pin the active scope lacks cannot be applied without
-            # changing the env under the other holders.
-            if catalog and catalog != active:
-                raise RuntimeError(
-                    "a {!r} scope pinned to catalog {!r} while one pinned to "
-                    "{!r} is active".format(settings.device, catalog, active))
-        _STATE["count"] += 1
-        _LOCAL.depth = _depth() + 1
+            _ACTIVE.depth += 1
 
 
 def _exit():
-    with _COND:
-        _STATE["count"] -= 1
-        _LOCAL.depth = _depth() - 1
-        if _STATE["count"] == 0:
-            _restore(_STATE["saved"])
-            _STATE.update(device=None, catalog=None, saved={})
-            _COND.notify_all()
+    global _ACTIVE
+    with _LOCK:
+        _ACTIVE.depth -= 1
+        if _ACTIVE.depth == 0:
+            _restore(_ACTIVE.saved)
+            _ACTIVE = None
 
 
 @contextmanager
 def native_env(settings):
     """Show the native libraries *settings*' device for the duration.
 
-    MDSplus re-reads ``default_tree_path``, ``<tree>_path`` and the token on
-    every open, mdsip-fdp reads the token when it dials, and ptdata's
-    StoreIndex reads ``FDP_STORE_CATALOG`` when it is built. For a named
-    device those names are set from its settings, any of them the device
-    does not supply are removed (d3d's ``efit01_path`` must not reach a
-    C-Mod open), and all are restored exactly when the last scope for the
-    device exits. Only lowercase ``*_path`` names are managed, never
-    uppercase ``*_PATH`` system variables, and never the ``FDP_DEV_*`` names
-    the settings come from.
+    For a named device, sets its ``MDS_PATH``, lowercase ``*_path`` tree
+    variables, token and ``FDP_STORE_CATALOG``, removes any of those it does
+    not supply, and restores them exactly when the outermost scope exits.
+    Only lowercase ``*_path`` names are managed (MDSplus tree variables are
+    lowercase; uppercase would catch ``LD_LIBRARY_PATH``), never the
+    ``FDP_DEV_*`` names the settings come from. The default device changes
+    nothing.
 
-    One device is active per process at a time. Scopes for the active
-    device, nested or from other threads, share its environment. One that
-    pins a catalog the active scope does not (another, or none) raises;
-    one without a pin is always allowed. A scope for another device waits until
-    the active one is idle, unless the same thread already holds a scope,
-    which raises: a pipeline reads one device.
-
-    The default device changes nothing and takes no lock, so a process
-    should not read the default device from one thread while another
-    thread holds a named scope.
+    Scopes are single-threaded: one thread at a time may hold one, and may
+    nest scopes for the same device. Another thread entering, or another
+    device in the same thread, raises `RuntimeError`.
     """
     if settings.device is None:
         yield
         return
-    token = settings.token()
-    _enter(settings, token)
+    _enter(settings)
     try:
         yield
     finally:

@@ -10,7 +10,6 @@ import tempfile
 import threading
 import time
 import unittest
-import warnings
 from pathlib import Path
 from unittest import mock
 
@@ -185,9 +184,7 @@ class TestNativeEnv(unittest.TestCase):
                                    ("magnetics_path", "/cmod/mag")))
 
     def tearDown(self):
-        self.assertIsNone(device._STATE["device"])
-        self.assertEqual(device._STATE["count"], 0)
-        self.assertEqual(device._depth(), 0)
+        self.assertIsNone(device._ACTIVE)
 
     def test_default_does_nothing(self):
         with _env(default_tree_path="d3d"):
@@ -247,6 +244,7 @@ class TestNativeEnv(unittest.TestCase):
                 with native_env(self.CMOD):
                     self.assertEqual(os.environ["FDP_STORE_CATALOG"], "c")
                 self.assertEqual(os.environ["default_tree_path"], CMOD_PATH)
+            self.assertEqual(os.environ["default_tree_path"], "d3d")
 
     def test_another_device_inside_raises(self):
         mast = DeviceSettings("mast", (("x", "y"),))
@@ -273,108 +271,35 @@ class TestNativeEnv(unittest.TestCase):
             with native_env(self.CMOD):
                 self.assertEqual(os.environ["LD_LIBRARY_PATH"], "/lib/x")
 
-    def test_thread_inside_a_scope_for_the_same_device(self):
-        seen = []
+    def test_another_thread_entering_raises(self):
+        errors = []
 
         def read():
-            with native_env(self.CMOD):
-                seen.append(os.environ["default_tree_path"])
-
-        with _empty_home():
-            with native_env(self.CMOD):
-                t = threading.Thread(target=read)
-                t.start()
-                t.join(timeout=10)
-                self.assertFalse(t.is_alive())
-        self.assertEqual(seen, [CMOD_PATH])
-
-    def test_a_pin_the_active_scope_lacks_raises(self):
-        with _empty_home():
-            with native_env(self.CMOD):
-                with self.assertRaises(RuntimeError):
-                    with native_env(self.CMOD.with_values(FDP_STORE_CATALOG="a")):
-                        pass
-
-    def test_an_unpinned_scope_inside_a_pinned_one_is_allowed(self):
-        with _empty_home():
-            with native_env(self.CMOD.with_values(FDP_STORE_CATALOG="a")):
+            try:
                 with native_env(self.CMOD):
-                    self.assertEqual(os.environ["FDP_STORE_CATALOG"], "a")
-
-    def test_nested_scopes_pinning_different_catalogs_raise(self):
-        with _empty_home():
-            with native_env(self.CMOD.with_values(FDP_STORE_CATALOG="a")):
-                with self.assertRaises(RuntimeError):
-                    with native_env(self.CMOD.with_values(FDP_STORE_CATALOG="b")):
-                        pass
-                with native_env(self.CMOD.with_values(FDP_STORE_CATALOG="a")):
                     pass
-
-    def test_fork_gives_the_child_a_fresh_lock(self):
-        before = device._COND
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", DeprecationWarning)
-            pid = os.fork()
-        if pid == 0:
-            os._exit(0 if device._COND is not before else 1)
-        _, status = os.waitpid(pid, 0)
-        self.assertEqual(os.waitstatus_to_exitcode(status), 0)
-
-    def test_overlapping_threads_share_the_scope_until_both_exit(self):
-        a_in, b_in, a_out, release_b = (threading.Event() for _ in range(4))
-        seen = []
-
-        def a():
-            with native_env(self.CMOD):
-                a_in.set()
-                b_in.wait(10)
-            a_out.set()
-
-        def b():
-            a_in.wait(10)
-            with native_env(self.CMOD):
-                b_in.set()
-                release_b.wait(10)
-                seen.append(os.environ["default_tree_path"])
-
-        with _env(default_tree_path="d3d"), _empty_home():
-            ta, tb = threading.Thread(target=a), threading.Thread(target=b)
-            ta.start(); tb.start()
-            self.assertTrue(a_out.wait(10))
-            self.assertEqual(os.environ["default_tree_path"], CMOD_PATH)
-            release_b.set()
-            ta.join(10); tb.join(10)
-            self.assertFalse(ta.is_alive() or tb.is_alive())
-            self.assertEqual(seen, [CMOD_PATH])
-            self.assertEqual(os.environ["default_tree_path"], "d3d")
-
-    def test_another_device_in_another_thread_waits(self):
-        d3d = DeviceSettings("d3d", (("default_tree_path", "d3d-tree"),))
-        a_in, release_a, b_tried = (threading.Event() for _ in range(3))
-        seen = []
-
-        def a():
-            with native_env(self.CMOD):
-                a_in.set()
-                release_a.wait(10)
-                seen.append(("a", os.environ["default_tree_path"]))
-
-        def b():
-            a_in.wait(10)
-            b_tried.set()
-            with native_env(d3d):
-                seen.append(("b", os.environ["default_tree_path"]))
+            except RuntimeError as e:
+                errors.append(e)
 
         with _empty_home():
-            ta, tb = threading.Thread(target=a), threading.Thread(target=b)
-            ta.start(); tb.start()
-            self.assertTrue(b_tried.wait(10))
-            time.sleep(0.2)
-            self.assertEqual(seen, [])
-            release_a.set()
-            ta.join(10); tb.join(10)
-            self.assertFalse(ta.is_alive() or tb.is_alive())
-        self.assertEqual(seen, [("a", CMOD_PATH), ("b", "d3d-tree")])
+            with native_env(self.CMOD):
+                th = threading.Thread(target=read)
+                th.start()
+                th.join(timeout=10)
+                self.assertFalse(th.is_alive())
+        self.assertEqual(len(errors), 1)
+        self.assertIn("single-threaded", str(errors[0]))
+
+    def test_a_failed_apply_rolls_back(self):
+        bad = DeviceSettings("cmod", (("default_tree_path", CMOD_PATH),
+                                      ("zz_path", "a\0b")))
+        with _env(default_tree_path="d3d", efit01_path="/d3d/efit"), _empty_home():
+            with self.assertRaises(ValueError):
+                with native_env(bad):
+                    pass
+            self.assertEqual(os.environ["default_tree_path"], "d3d")
+            self.assertEqual(os.environ["efit01_path"], "/d3d/efit")
+            self.assertNotIn("zz_path", os.environ)
 
 if __name__ == "__main__":
     unittest.main()
