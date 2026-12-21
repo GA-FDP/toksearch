@@ -2,6 +2,7 @@
 # Licensed under the Apache License, Version 2.0.
 
 import os
+import pickle
 import tempfile
 import unittest
 from pathlib import Path
@@ -38,8 +39,17 @@ class _D3DOnly(_EnvSignal):
     device = "d3d"
 
 
-def _home():
-    return mock.patch.object(Path, "home", return_value=Path(tempfile.mkdtemp()))
+def _home(test):
+    tmp = tempfile.TemporaryDirectory()
+    test.addCleanup(tmp.cleanup)
+    return mock.patch.object(Path, "home", return_value=Path(tmp.name))
+
+
+class _Rebinds(_EnvSignal):
+    rebound = False
+
+    def _rebind(self):
+        self.rebound = True
 
 
 class TestBind(unittest.TestCase):
@@ -57,6 +67,31 @@ class TestBind(unittest.TestCase):
         self.assertEqual(bound.settings, CMOD)
         self.assertIs(sig.settings, DEFAULT)
 
+    def test_binding_a_named_device_to_the_default_keeps_it(self):
+        env = {"FDP_DEV_D3D_default_tree_path": "d3d-path"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            sig = _D3DOnly()
+            self.assertIs(sig.bind(DEFAULT), sig)
+            self.assertEqual(sig.settings.device, "d3d")
+            self.assertEqual(sig.spec()["device"], "d3d")
+
+    def test_a_bound_signal_keeps_its_device_when_bound_to_the_default(self):
+        bound = _EnvSignal().bind(CMOD)
+        self.assertIs(bound.bind(DEFAULT), bound)
+        self.assertEqual(bound.settings, CMOD)
+
+    def test_binding_calls_rebind_on_the_copy_only(self):
+        sig = _Rebinds()
+        bound = sig.bind(CMOD)
+        self.assertTrue(bound.rebound)
+        self.assertFalse(sig.rebound)
+
+    def test_a_bound_signal_pickles(self):
+        bound = _EnvSignal().bind(CMOD)
+        back = pickle.loads(pickle.dumps(bound))
+        self.assertEqual(back.settings, CMOD)
+        self.assertEqual(back.spec(), bound.spec())
+
     def test_a_class_device_is_resolved_lazily(self):
         with mock.patch.dict(os.environ, {}, clear=True):
             sig = _D3DOnly()                       # constructing never needs fdp run
@@ -66,7 +101,7 @@ class TestBind(unittest.TestCase):
 
 class TestFetchScope(unittest.TestCase):
     def test_a_bound_signal_reads_its_device(self):
-        with mock.patch.dict(os.environ, {"default_tree_path": "d3d"}), _home():
+        with mock.patch.dict(os.environ, {"default_tree_path": "d3d"}), _home(self):
             self.assertEqual(_EnvSignal().bind(CMOD).fetch(1)["data"], CMOD_PATH)
             self.assertEqual(os.environ["default_tree_path"], "d3d")
 

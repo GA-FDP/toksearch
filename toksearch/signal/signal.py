@@ -166,8 +166,10 @@ class Signal(ABC):
 
         Returns itself when nothing changes, otherwise a copy: the original
         is never modified, so one signal object can serve two pipelines.
+        Binding to `DEFAULT` changes nothing: a signal with a named device
+        keeps it, and an unbound one already reads the default.
         """
-        if self._settings is None and self.device is None and settings.device is None:
+        if settings.device is None:
             return self
         if self._settings is not None and self._settings == settings:
             return self
