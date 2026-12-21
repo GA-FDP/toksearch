@@ -24,7 +24,7 @@ scope reads it in the worker, from the environment or from ``~/.fdp``.
 import os
 import threading
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Optional, Tuple
 
 from fdp_schema.devenv import (
@@ -149,7 +149,7 @@ _ACTIVE = None
 class _Scope:
     device: str
     owner: int
-    saved: dict
+    saved: dict = field(repr=False)
     depth: int = 1
 
 
@@ -228,7 +228,8 @@ def native_env(settings):
     nothing.
 
     Scopes are single-threaded: one thread at a time may hold one, and may
-    nest scopes for the same device. Another thread entering, or another
+    nest scopes for the same device. A nested scope for the same device
+    keeps the outer scope's settings. Another thread entering, or another
     device in the same thread, raises `RuntimeError`.
     """
     if settings.device is None:
