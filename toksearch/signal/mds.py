@@ -470,7 +470,7 @@ class MdsLocalSignal(Signal):
 
         tree = MdsTreeRegistry().open_tree(
             self.treename, number, treepath=treepath, version=resolved,
-            owner_shot=shot)
+            owner_shot=shot, device=self.settings.device)
         node = tree.getNode(self.expression)
         results["data"] = node.data()
 
@@ -1213,7 +1213,7 @@ class MdsTreeRegistry(object):
         self.__dict__["_owned"] = {} if owned is None else owned
 
     def open_tree(self, treename, shot, treepath=None, version=None,
-                  owner_shot=None):
+                  owner_shot=None, device=None):
         """Open a tree, reusing one already open at the same version.
 
         ``owner_shot`` names the shot whose cleanup should close this tree
@@ -1222,8 +1222,10 @@ class MdsTreeRegistry(object):
         The version is part of the key because two versions of a shot are
         different data behind the same name. Keyed by shot alone, a pinned
         re-read would be handed whatever was opened first, with no error.
+        ``device`` joins the key for the same reason: two devices can share a
+        tree name and a shot number.
         """
-        tree = self._get_tree(treename, shot, version)
+        tree = self._get_tree(treename, shot, version, device)
         if tree is None:
 
             if not treepath:
@@ -1238,7 +1240,7 @@ class MdsTreeRegistry(object):
             if treename not in self._tree_map:
                 self._tree_map[treename] = {}
 
-            self._tree_map[treename][(shot, version)] = tree
+            self._tree_map[treename][(shot, version, device)] = tree
 
         if owner_shot is not None and owner_shot != shot:
             self._owned.setdefault((treename, owner_shot), set()).add(shot)
@@ -1255,8 +1257,8 @@ class MdsTreeRegistry(object):
             tree = mds.Tree(treename, shot, mode="READONLY")
             return tree
 
-    def _get_tree(self, treename, shot, version=None):
-        return self._tree_map.get(treename, {}).get((shot, version), None)
+    def _get_tree(self, treename, shot, version=None, device=None):
+        return self._tree_map.get(treename, {}).get((shot, version, device), None)
 
     def close_tree(self, treename, shot, version=None):
         """Close a shot's tree, or every version of it.
@@ -1270,7 +1272,7 @@ class MdsTreeRegistry(object):
             numbers = {shot} | self._owned.pop((treename, shot), set())
             keys = [k for k in list(shots.keys()) if k[0] in numbers]
         else:
-            keys = [(shot, version)]
+            keys = [k for k in list(shots.keys()) if k[:2] == (shot, version)]
 
         for key in keys:
             tree = shots.pop(key, None)
@@ -1282,7 +1284,7 @@ class MdsTreeRegistry(object):
 
     def close_all_trees(self):
         for treename, shots_dict in list(self._tree_map.items()):
-            for shot, version in list(shots_dict.keys()):
+            for shot, version, _device in list(shots_dict.keys()):
                 self.close_tree(treename, shot, version)
 
 
