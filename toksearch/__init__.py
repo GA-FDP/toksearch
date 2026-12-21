@@ -139,6 +139,38 @@ runs and keep the environment they were started with, so a second run in the
 same process cannot be pinned differently -- it raises rather than reading
 from a catalog it did not report. To compare catalogs, run one process each.
 
+Reading another device
+======================
+
+Shot numbers belong to one device, so a pipeline reads one device. Without
+``device=`` it reads the default one, as before; name another and it reads
+that, in the same process, under plain ``fdp run``::
+
+    d3d  = Pipeline(d3d_shots)
+    cmod = Pipeline(cmod_shots, device="cmod")
+    d3d.fetch("ip", MdsSignal(r"\\ipmhd", "efit01"))
+    cmod.fetch("ip", MdsSignal(r"\\ip", "magnetics"))
+
+Signals bind to the pipeline, they do not select its device. An unbound
+signal takes the pipeline's device. A signal bound to another named device
+raises ``ValueError`` at ``fetch()``. Binding to the default device never
+overrides a signal's own named device. A signal used on its own reads its
+own device, or the default: ``MdsSignal(r"\\ip", "magnetics",
+device="cmod").fetch(shot)``.
+
+To use two devices in one process, run two pipelines one after the other,
+serial or multiprocessing. Named-device scopes are single-threaded: one
+thread at a time, and only one device at a time.
+
+Each record (its fetches and your ``map`` and ``where`` functions) runs with
+the device's tree paths and token in ``os.environ``, restored afterwards.
+Tokens are never stored in the pipeline: each open in the worker reads one,
+first from ``FDP_DEV_<DEV>_BEARER_TOKEN``, then the raw ``BEARER_TOKEN`` when
+the default device is this one or unset, then ``fdp login``'s
+``~/.fdp/cache/<device>.token``, then ``~/.fdp/token``. On a Ray cluster
+whose nodes do not share a home directory, each node needs
+``~/.fdp/cache/<device>.token``.
+
 Datasets and Alignment
 ======================
 
