@@ -8,11 +8,13 @@ import tempfile
 import time
 import types
 import unittest
+import warnings
 from pathlib import Path
 from unittest import mock
 
 from fdp_schema import AuthHint, SqlSnapshotLocator
 
+import sql_fixture
 from toksearch.device import DeviceSettings
 from toksearch.sql import snapshot
 
@@ -101,6 +103,59 @@ class TestDevicePlumbing(unittest.TestCase):
             cmod = DeviceSettings.resolve("cmod")
             self.assertEqual(snapshot.catalog_pairing("cmoddb", None, settings=cmod),
                              "cmoddb_7")
+
+
+class TestD3dBearerToken(unittest.TestCase):
+    """The BEARER_TOKEN path for a named device, end to end."""
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        p = mock.patch.object(Path, "home", return_value=self.home)
+        p.start()
+        self.addCleanup(p.stop)
+        e = mock.patch.dict(os.environ, {"FDP_DEFAULT_DEVICE": "d3d"})
+        e.start()
+        self.addCleanup(e.stop)
+        for k in ("BEARER_TOKEN", "FDP_DEV_D3D_BEARER_TOKEN", "FDP_SQL_SNAPSHOT_D3DDB",
+                  "FDP_STORE_ROOT", "FDP_STORE_CATALOG"):
+            os.environ.pop(k, None)
+        snapshot._pinned.clear()
+        snapshot._noticed.clear()
+
+    def test_an_expired_device_token_names_the_device(self):
+        os.environ["FDP_DEV_D3D_BEARER_TOKEN"] = _jwt(-3600)
+        with self.assertRaises(snapshot.SnapshotError) as cm:
+            snapshot.token_for(_loc(), device="d3d")
+        self.assertEqual(
+            str(cm.exception),
+            "no valid bearer token for device d3d (BEARER_TOKEN unset or "
+            "expired); run `fdp login`, or run under `fdp run`")
+
+    def test_a_rotated_device_token_is_picked_up(self):
+        try:
+            import duckdb  # noqa: F401
+            import sqlglot  # noqa: F401
+        except ImportError:
+            self.skipTest("duckdb/sqlglot not installed")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        sql_fixture.build(tmp.name, "d3drdb_20261005T120000Z")
+        warnings.simplefilter("ignore", snapshot.SnapshotNotice)
+        self.addCleanup(warnings.resetwarnings)
+        with sql_fixture.Server(tmp.name, "tokA") as srv:
+            loc = SqlSnapshotLocator(
+                name="d3ddb", base_url=srv.url, id_pattern="d3drdb_*",
+                auth=AuthHint(kind="bearer_token", env="BEARER_TOKEN"))
+            os.environ["FDP_DEV_D3D_BEARER_TOKEN"] = "tokA"
+            with mock.patch.object(snapshot, "locator_for", return_value=loc), \
+                 snapshot.connect_tokamak("d3d", "d3ddb") as conn:
+                cur = conn.cursor()
+                cur.execute("SELECT count(*) FROM shots")
+                self.assertEqual(cur.fetchone()[0], 3)
+                srv.token = "tokB"                     # tokA is now refused
+                os.environ["FDP_DEV_D3D_BEARER_TOKEN"] = "tokB"
+                cur.execute("SELECT count(*) FROM runs")
+                self.assertEqual(cur.fetchone()[0], 2)
 
 
 if __name__ == "__main__":
