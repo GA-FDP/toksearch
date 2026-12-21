@@ -56,8 +56,19 @@ class DeviceSettings:
     device: Optional[str] = None
     values: Tuple[Tuple[str, str], ...] = ()
 
+    def __post_init__(self):
+        object.__setattr__(
+            self, "values",
+            tuple(sorted((str(k), str(v)) for k, v in self.values)))
+
     @classmethod
     def resolve(cls, device=None, env=None) -> "DeviceSettings":
+        """The settings of *device* from *env* (default ``os.environ``).
+
+        None gives `DEFAULT`. A named device gets its ``FDP_DEV_<DEV>_*``
+        values, without the token and the catalog pin. Raises `UnknownDevice`
+        if there are none.
+        """
         if device is None:
             return DEFAULT
         env = os.environ if env is None else env
@@ -76,7 +87,15 @@ class DeviceSettings:
         return dict(self.values).get(name)
 
     def with_values(self, **extra) -> "DeviceSettings":
-        """A copy with *extra* added; empty values are skipped."""
+        """A copy with *extra* added; empty values are skipped.
+
+        The token is never part of the settings, and the default device has
+        no snapshot to add to: both raise.
+        """
+        if TOKEN in extra:
+            raise ValueError("a token is never stored in DeviceSettings")
+        if self.device is None:
+            raise ValueError("the default device reads the live environment")
         extra = {k: v for k, v in extra.items() if v}
         if not extra:
             return self
@@ -91,22 +110,24 @@ class DeviceSettings:
         ``BEARER_TOKEN`` if ``FDP_DEFAULT_DEVICE`` names this device or no
         device at all. The default device: the raw ``BEARER_TOKEN``. An
         expired JWT is skipped; an opaque token is used as given. Last, the
-        device's ``fdp login`` cache or ``~/.fdp/token``.
+        device's ``fdp login`` cache or ``~/.fdp/token`` (the default device
+        with no ``FDP_DEFAULT_DEVICE`` reads only ``~/.fdp/token``).
         """
         env = os.environ if env is None else env
+        default = env.get(DEFAULT_VAR, "").strip()
         if self.device is None:
             names = [TOKEN]
-            stored_for = env.get(DEFAULT_VAR) or None
+            stored_for = default or None
         else:
             names = [env_prefix(self.device) + TOKEN]
-            if env.get(DEFAULT_VAR, "") in ("", self.device):
+            if not default or env_prefix(default) == env_prefix(self.device):
                 names.append(TOKEN)
             stored_for = self.device
         for name in names:
-            tok = env.get(name, "")
+            tok = env.get(name, "").strip()
             if tok and not expired_jwt(tok):
                 return tok
-        return stored_token(stored_for, home=home) if stored_for else None
+        return stored_token(stored_for, home=home)
 
 
 DEFAULT = DeviceSettings()
