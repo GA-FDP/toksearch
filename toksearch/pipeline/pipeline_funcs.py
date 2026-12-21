@@ -16,6 +16,7 @@ import inspect
 import os
 
 import xarray as xr
+from ..device import native_env
 from ..signal.signal import SignalRegistry
 from ..provenance.context import OpSpec
 from ..provenance.hashing import callable_spec
@@ -292,3 +293,21 @@ def _apply_operations(record, operations):
             break
 
     return record
+
+
+class _DeviceScope(object):
+    """Run a record's operations inside its device's native environment.
+
+    Pipeline.compute wraps the whole operation list in one of these for a
+    pipeline that names a device, so every backend gets it through the
+    operations it already sends to its workers, and the settings (including
+    the run's catalog pin) travel pickled with it.
+    """
+
+    def __init__(self, settings, operations):
+        self.settings = settings
+        self.operations = list(operations)
+
+    def __call__(self, record):
+        with native_env(self.settings):
+            return _apply_operations(record, self.operations)

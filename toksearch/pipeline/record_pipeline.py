@@ -57,6 +57,7 @@ from .pipeline_funcs import (
     _PipelineAlign,
     _PipelineWhere,
     _SafeWrite,
+    _DeviceScope,
 )
 
 from .align import XarrayAligner
@@ -83,10 +84,13 @@ if TYPE_CHECKING:
 
 from .pipeline_source import PipelineSource
 
+from fdp_schema.devenv import DEFAULT_VAR
+from ..device import DeviceSettings
 from ..provenance.base import safe_call
 from ..provenance.code import capture_code
 from ..provenance.context import RunContext, SourceSpec, BackendSpec
 from ..provenance.hashing import sha256_of
+from ..signal.store_catalog import VAR as _CATALOG_VAR
 from ..signal.store_catalog import (
     load_snapshot,
     pin_run,
@@ -138,7 +142,7 @@ class Pipeline:
     """
 
     @classmethod
-    def from_snapshot(cls, path) -> "Pipeline":
+    def from_snapshot(cls, path, device: Optional[str] = None) -> "Pipeline":
         """Initialize a Pipeline replaying a saved snapshot file.
 
         A saved snapshot names the exact version of every shot and shard a
@@ -154,6 +158,7 @@ class Pipeline:
         Arguments:
             path: a file written by `fdp snapshot save`, or lifted out of a
                 CMF-recorded run's `inputs.json`.
+            device: as for ``Pipeline``.
 
         Raises:
             SnapshotFileError: the file is missing, is not a snapshot, or
@@ -170,7 +175,7 @@ class Pipeline:
         """
         doc = load_snapshot(path)
         pipe = cls([{"shot": e["shot"], "version": e["version"]}
-                    for e in doc["shots"]])
+                    for e in doc["shots"]], device=device)
         pipe._catalog = doc["catalog"]
         # Held on the pipeline and exported at compute time, beside the
         # catalog: a shard is resolved in the worker.
@@ -181,7 +186,8 @@ class Pipeline:
         return pipe
 
     @classmethod
-    def from_catalog(cls, catalog: Optional[str], parent) -> "Pipeline":
+    def from_catalog(cls, catalog: Optional[str], parent,
+                     device: Optional[str] = None) -> "Pipeline":
         """Initialize a Pipeline pinned to a published catalog
 
         Every store read the pipeline performs resolves through `snapshot`,
@@ -198,6 +204,7 @@ class Pipeline:
             parent: As Pipeline.__init__ — shot numbers, dicts, Records, a
                 RecordSet, or another Pipeline. The last of those is what
                 lets this compose with from_sql.
+            device: as for ``Pipeline``.
 
         Raises:
             CatalogConflict: at compute time, if FDP_STORE_CATALOG names a
@@ -219,7 +226,7 @@ class Pipeline:
             pipe = Pipeline.from_catalog(args.catalog, shots)
             ```
         """
-        pipe = cls(parent)
+        pipe = cls(parent, device=device)
         # Consumed at the boundary: the word is never carried, so it cannot
         # reach the environment as a pin value.
         if catalog and catalog.strip().lower() != "latest":
@@ -232,6 +239,7 @@ class Pipeline:
         conn: "Connection",
         query: str,
         *query_params,
+        device: Optional[str] = None,
     ) -> "Pipeline":
         '''
         Initialize a Pipeline using the results of an sql query
@@ -250,6 +258,7 @@ class Pipeline:
                 server (used for the d3drdb), use either %d or %s as
                 placeholders (it doesn't matter which). For sqlite, ? is
                 used as the placeholder.
+            device: as for ``Pipeline``.
 
         Examples:
             ```python
@@ -287,7 +296,7 @@ class Pipeline:
 
         results = [dict(zip(column_names, row)) for row in cursor.fetchall()]
 
-        pipeline = cls(results)
+        pipeline = cls(results, device=device)
         pipeline._sql_source = {"query": query, "params": tuple(query_params)}
         return pipeline
 
@@ -296,6 +305,7 @@ class Pipeline:
         parent: Union[
             Iterable[Union[int, dict, Record]], "Pipeline", RecordSet, PipelineSource
         ],
+        device: Optional[str] = None,
     ):
         """
         Instantiate a Pipeline object
@@ -316,6 +326,11 @@ class Pipeline:
 
                 The parent can also be a PipelineSource, although typically this
                 is handled internally.
+            device: The device this pipeline's shots belong to, by its fdp
+                name (e.g. 'cmod'). None is the default device. Shot numbers
+                only mean something within one device, so a pipeline reads
+                one device; a continuation of another pipeline inherits its
+                device and cannot name a different one.
         """
 
         if isinstance(parent, Pipeline):
@@ -362,6 +377,22 @@ class Pipeline:
             else {}
         )
 
+        inherited = getattr(parent, "_settings", None) if isinstance(parent, Pipeline) else None
+        if inherited is not None:
+            if device is not None and device != inherited.device:
+                raise ValueError(
+                    "this pipeline continues one that reads {}; it cannot "
+                    "read {!r}. A pipeline reads one device.".format(
+                        repr(inherited.device) if inherited.device else
+                        "the default device", device))
+            self._settings = inherited
+            self._device_name = getattr(parent, "_device_name", None)
+        else:
+            self._settings = DeviceSettings.resolve(device)
+            # The default device's name, for the bind check only. Unknown
+            # outside `fdp run`; then bound signals keep their own device.
+            self._device_name = device or os.environ.get(DEFAULT_VAR) or None
+
     def fetch(self, name: str, signal: "Signal"):
         """Add a signal to be fetched by the pipeline
 
@@ -373,7 +404,7 @@ class Pipeline:
             signal: The signal to fetch. Must be an object that implements the
                 Signal interface.
         """
-        self._append_operation(_SafeFetch(name, signal))
+        self._append_operation(_SafeFetch(name, self._bind(signal)))
 
     def fetch_dataset(self, name, signals, append=True):
         """
@@ -390,7 +421,7 @@ class Pipeline:
         """
 
         for signame, signal in signals.items():
-            f = _SafeFetchAsXarray(name, signame, signal, append)
+            f = _SafeFetchAsXarray(name, signame, self._bind(signal), append)
             self._append_operation(f)
 
     def map(self, func):
@@ -592,7 +623,7 @@ class Pipeline:
 
     def compute_record(self, record):
         """Apply the pipeline to a record object"""
-        return _map_single(record, self._operations)
+        return _map_single(record, self._scoped_operations())
         # return self._map_single_shot(record)
 
     def compute(
@@ -618,7 +649,7 @@ class Pipeline:
         # Unconditional, and before create_recordset: the correctness fix
         # cannot be contingent on opting into provenance recording, and the
         # worker disagreement can only be fixed before any worker exists.
-        catalog = pin_run(self._catalog)
+        catalog = pin_run(self._catalog, settings=self._settings)
         pin_shards(self._shards)
         # A replay pins the SQL snapshots its file names; any other run
         # settles what is in force now, so workers that connect agree and
@@ -641,7 +672,7 @@ class Pipeline:
         else:
             initial_result = self.parent.create_recordset(recordset_cls, config=config)
 
-        result = initial_result.map(*self._operations)
+        result = initial_result.map(*self._scoped_operations(catalog))
 
         if provenance is not None:
             result.provenance = provenance
@@ -763,6 +794,37 @@ class Pipeline:
     def _append_operation(self, func):
         self._operations.append(func)
 
+    def _bind(self, signal):
+        """*signal* as this pipeline will read it.
+
+        A signal bound to another device is refused: its shot numbers are
+        not this pipeline's. A signal with no device of its own is bound to
+        this pipeline's device. When this pipeline is the default device and
+        its name is unknown (outside `fdp run`), a bound signal keeps its own.
+        """
+        bound_to = getattr(signal, "device", None)
+        if bound_to is not None and self._device_name is not None \
+                and bound_to != self._device_name:
+            raise ValueError(
+                "{} is bound to {!r}, and this pipeline reads {!r}. A pipeline "
+                "reads one device; use Pipeline(..., device={!r}) for "
+                "it.".format(type(signal).__name__, bound_to,
+                             self._device_name, bound_to))
+        bind = getattr(signal, "bind", None)
+        if bind is None:
+            return signal
+        if bound_to is not None and self._device_name is None:
+            return signal
+        return bind(self._settings)
+
+    def _scoped_operations(self, catalog=None):
+        """The operations a backend runs: as they are for the default
+        device, or wrapped in the device's scope, carrying the run's catalog."""
+        if self._settings.device is None:
+            return list(self._operations)
+        settings = self._settings.with_values(**{_CATALOG_VAR: catalog})
+        return [_DeviceScope(settings, self._operations)]
+
     def _source_spec(self) -> SourceSpec:
         """Describe where this pipeline's records come from."""
         if self._sql_source is not None:
@@ -883,7 +945,7 @@ class Pipeline:
             signals=signals,
             backend=BackendSpec(kind=recordset_cls.__name__, config=config_dict),
             code=capture_code(),
-            device=self._device_hint(signals),
+            device=self._settings.device or self._device_hint(signals),
             parent_run=getattr(self.parent, "run_id", None),
             store=store,
             shots=self._shots(),
