@@ -223,11 +223,17 @@ def _pin_device_run(catalog, settings):
     if not root:
         return None
 
+    # StoreIndex pins itself to the raw FDP_STORE_CATALOG when it is built,
+    # which here is the default device's catalog, not this device's.
+    raw = os.environ.pop(VAR, None)
     try:
         resolved = _resolve(root)
     except Exception:
         # The cannot-fail contract of pin_run: the first fetch raises with context.
         return None
+    finally:
+        if raw is not None:
+            os.environ[VAR] = raw
 
     if not resolved:
         return None

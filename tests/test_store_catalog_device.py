@@ -40,6 +40,18 @@ class TestDevicePin(unittest.TestCase):
         resolve.assert_called_once_with("pelican://cmod/root")
         self.assertEqual(os.environ[VAR], "catalog_new")
 
+    def test_resolving_hides_the_default_devices_raw_pin(self):
+        seen = []
+
+        def record(root):
+            seen.append(os.environ.get("FDP_STORE_CATALOG"))
+            return "catalog_new"
+
+        with mock.patch.object(store_catalog, "_resolve", side_effect=record):
+            pin_run(None, settings=CMOD_ROOT)
+        self.assertEqual(seen, [None])
+        self.assertEqual(os.environ["FDP_STORE_CATALOG"], "catalog_d3d")
+
     def test_an_exported_pin_wins_over_resolving(self):
         os.environ[VAR] = "catalog_env"
         self.assertEqual(pin_run(None, settings=CMOD_ROOT), "catalog_env")
