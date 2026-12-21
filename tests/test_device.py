@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+import warnings
 from pathlib import Path
 from unittest import mock
 
@@ -184,7 +185,9 @@ class TestNativeEnv(unittest.TestCase):
                                    ("magnetics_path", "/cmod/mag")))
 
     def tearDown(self):
-        self.assertEqual(device._ACTIVE, [])
+        self.assertIsNone(device._STATE["device"])
+        self.assertEqual(device._STATE["count"], 0)
+        self.assertEqual(device._depth(), 0)
 
     def test_default_does_nothing(self):
         with _env(default_tree_path="d3d"):
@@ -295,13 +298,70 @@ class TestNativeEnv(unittest.TestCase):
                     pass
 
     def test_fork_gives_the_child_a_fresh_lock(self):
-        before = device._LOCK
-        pid = os.fork()
+        before = device._COND
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            pid = os.fork()
         if pid == 0:
-            os._exit(0 if device._LOCK is not before else 1)
+            os._exit(0 if device._COND is not before else 1)
         _, status = os.waitpid(pid, 0)
         self.assertEqual(os.waitstatus_to_exitcode(status), 0)
 
+    def test_overlapping_threads_share_the_scope_until_both_exit(self):
+        a_in, b_in, a_out, release_b = (threading.Event() for _ in range(4))
+        seen = []
+
+        def a():
+            with native_env(self.CMOD):
+                a_in.set()
+                b_in.wait(10)
+            a_out.set()
+
+        def b():
+            a_in.wait(10)
+            with native_env(self.CMOD):
+                b_in.set()
+                release_b.wait(10)
+                seen.append(os.environ["default_tree_path"])
+
+        with _env(default_tree_path="d3d"), _empty_home():
+            ta, tb = threading.Thread(target=a), threading.Thread(target=b)
+            ta.start(); tb.start()
+            self.assertTrue(a_out.wait(10))
+            self.assertEqual(os.environ["default_tree_path"], CMOD_PATH)
+            release_b.set()
+            ta.join(10); tb.join(10)
+            self.assertFalse(ta.is_alive() or tb.is_alive())
+            self.assertEqual(seen, [CMOD_PATH])
+            self.assertEqual(os.environ["default_tree_path"], "d3d")
+
+    def test_another_device_in_another_thread_waits(self):
+        d3d = DeviceSettings("d3d", (("default_tree_path", "d3d-tree"),))
+        a_in, release_a, b_tried = (threading.Event() for _ in range(3))
+        seen = []
+
+        def a():
+            with native_env(self.CMOD):
+                a_in.set()
+                release_a.wait(10)
+                seen.append(("a", os.environ["default_tree_path"]))
+
+        def b():
+            a_in.wait(10)
+            b_tried.set()
+            with native_env(d3d):
+                seen.append(("b", os.environ["default_tree_path"]))
+
+        with _empty_home():
+            ta, tb = threading.Thread(target=a), threading.Thread(target=b)
+            ta.start(); tb.start()
+            self.assertTrue(b_tried.wait(10))
+            time.sleep(0.2)
+            self.assertEqual(seen, [])
+            release_a.set()
+            ta.join(10); tb.join(10)
+            self.assertFalse(ta.is_alive() or tb.is_alive())
+        self.assertEqual(seen, [("a", CMOD_PATH), ("b", "d3d-tree")])
 
 if __name__ == "__main__":
     unittest.main()
