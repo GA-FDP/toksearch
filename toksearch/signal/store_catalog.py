@@ -384,7 +384,7 @@ def settle_sql_snapshots():
         from ..sql import snapshot
         from ..sql.mssql import _discover_catalogs
 
-        locators = [l for tk in _discover_catalogs().values()
+        locators = [(device, l) for device, tk in _discover_catalogs().items()
                     for l in tk.locators if l.kind == "sql_snapshot"]
     except Exception:
         # Deliberately broad, as in pin_run: no toksearch.sql dependencies,
@@ -392,7 +392,7 @@ def settle_sql_snapshots():
         return {}
 
     settled = {}
-    for loc in locators:
+    for device, loc in locators:
         if loc.name in _SQL_SETTLE_FAILED:
             # Already failed once here: report an exported pin (no HTTP),
             # resolve nothing.
@@ -401,7 +401,7 @@ def settle_sql_snapshots():
                 settled[loc.name] = existing
             continue
         try:
-            settled[loc.name] = snapshot.resolve(loc, timeout=SETTLE_TIMEOUT)
+            settled[loc.name] = snapshot.resolve(loc, timeout=SETTLE_TIMEOUT, device=device)
         except Exception:
             # The cannot-fail contract, per locator: one unreachable
             # database must not keep another from being settled.

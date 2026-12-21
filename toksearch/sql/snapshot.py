@@ -77,12 +77,17 @@ def env_var(name):
     return ENV_PREFIX + name.upper()
 
 
-def token_for(locator):
+def token_for(locator, device=None):
     """The bearer token the locator's AuthHint names, or None for a local
     base or an `AuthHint(kind="none")` (a public server). Missing for a
     remote base is an error before any HTTP: locality is read from the
     base_url's scheme (`file://` is local), not from `resolve_base`, which
-    for `pelican://` already makes a request."""
+    for `pelican://` already makes a request.
+
+    An AuthHint naming ``BEARER_TOKEN`` means the device's token:
+    ``DeviceSettings.token`` for `device` (the default device when None),
+    which also finds an `fdp login` cache. Any other variable is read as is.
+    """
     if urllib.parse.urlsplit(locator.base_url).scheme == "file":
         return None
     auth = locator.auth
@@ -92,7 +97,12 @@ def token_for(locator):
         raise SnapshotError(
             "sql_snapshot locator {!r} names no bearer_token env var; nothing "
             "to authenticate with".format(locator.name))
-    token = os.environ.get(auth.env, "")
+    if auth.env == "BEARER_TOKEN":
+        from ..device import DEFAULT, DeviceSettings
+        settings = DeviceSettings(device) if device else DEFAULT
+        token = settings.token() or ""
+    else:
+        token = os.environ.get(auth.env, "")
     if not token:
         raise SnapshotError(
             "{} is not set; run under `fdp run`, or `fdp login`".format(auth.env))
@@ -370,7 +380,7 @@ def fetch_manifest(base, snapshot_id, token, timeout=60):
 _pinned = set()
 
 
-def catalog_pairing(name, token):
+def catalog_pairing(name, token, settings=None):
     """The snapshot the process's catalog was built against, or None.
 
     Reads `<FDP_STORE_ROOT>/catalog/<FDP_STORE_CATALOG>/meta.json`, key
@@ -378,9 +388,18 @@ def catalog_pairing(name, token):
     what the catalog was built beside: `resolve` does not consult it. A file that exists but cannot
     be read is an error: the catalog said something and we could not hear
     it, which is not the same as it saying nothing.
+
+    ``settings`` names the device whose root and pin to read (default: the
+    default device).
     """
-    root = os.environ.get("FDP_STORE_ROOT", "")
-    catalog = os.environ.get("FDP_STORE_CATALOG", "")
+    from fdp_schema.devenv import env_prefix
+
+    from ..device import DEFAULT
+    settings = DEFAULT if settings is None else settings
+    root = settings.get("FDP_STORE_ROOT") or ""
+    pin = ("FDP_STORE_CATALOG" if settings.device is None
+           else env_prefix(settings.device) + "FDP_STORE_CATALOG")
+    catalog = os.environ.get(pin, "")
     if not root or not catalog:
         return None
     base = resolve_base(root)
@@ -434,7 +453,7 @@ def settled_conflict(name, existing, wanted):
             name=name, existing=existing, wanted=wanted, var=var))
 
 
-def resolve(locator, snapshot=None, token=None, timeout=60):
+def resolve(locator, snapshot=None, token=None, timeout=60, device=None):
     """Settle the snapshot id for `locator` in this process and export it.
 
     Precedence, most specific first:
@@ -477,7 +496,7 @@ def resolve(locator, snapshot=None, token=None, timeout=60):
         return existing
 
     if token is None:
-        token = token_for(locator)      # before resolve_base: no HTTP without it
+        token = token_for(locator, device=device)      # before resolve_base: no HTTP without it
     base = resolve_base(locator.base_url, timeout=timeout)
     ids = list_ids(base, locator.id_pattern, token, timeout=timeout)
     if not ids:
@@ -596,9 +615,10 @@ def locator_for(tokamak, name):
 
 
 def connect_tokamak(tokamak, name, snapshot=None):
-    """`connect` for the locator `locator_for(tokamak, name)` finds."""
+    """`connect` for the locator `locator_for(tokamak, name)` finds, with
+    that tokamak's token."""
     from ._snapshot_db import connect as _connect   # lazy: import cycle
-    return _connect(locator_for(tokamak, name), snapshot=snapshot)
+    return _connect(locator_for(tokamak, name), snapshot=snapshot, device=tokamak)
 
 
 # -- the connection, re-exported lazily ------------------------------------

@@ -529,7 +529,7 @@ class TestPublicSurface(unittest.TestCase):
         self.assertIn("connect", dir(snapshot))
         self.assertIn("SnapshotConnection", dir(snapshot))
         self.assertIn("connect", snapshot.__all__)
-        self.assertIn("connect(locator, snapshot=None)", pydoc.render_doc(snapshot, renderer=pydoc.plaintext))
+        self.assertIn("connect(locator, snapshot=None, device=None)", pydoc.render_doc(snapshot, renderer=pydoc.plaintext))
 
 
 class TestMissingDependencies(unittest.TestCase):
