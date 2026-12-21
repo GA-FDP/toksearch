@@ -53,7 +53,7 @@ requirements:
     # conda-forge variant.
     - mdsip-fdp >=0.5.0
     # >=0.5.0: mds_tree_path
-    - fdp-schema >=0.5.0
+    - fdp-schema >=0.8.0
     - numpy >=1.22,<3
     - pymssql
     - ray-core
@@ -110,7 +110,7 @@ tests:
       run:
         - openjdk >=17
         # the snapshot tests import SqlSnapshotLocator at module level; test-only, the run dep on fdp-schema is unchanged
-        - fdp-schema >=0.5.0
+        - fdp-schema >=0.8.0
         # The snapshot reader's stack, so its tests run instead of skipping.
         # macOS loads DuckDB's own signed httpfs (conda-forge's osx-arm64
         # package cannot be installed), so the extension package is Linux-only.

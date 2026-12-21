@@ -47,7 +47,6 @@ from ..utilities.utilities import (
 )
 
 from .pipeline_funcs import (
-    _map_multiple,
     _map_single,
     _apply_operations,
     _SafeMap,
@@ -784,12 +783,6 @@ class Pipeline:
         return self.compute(MultiprocessingRecordSet, config=config, provenance=provenance)
 
     ####################### Private methods ######################
-
-    def _map_record_list(self, record_list):
-        """Give a list of record objects, apply operations"""
-
-        res = _map_multiple(record_list, self._operations)
-        return res
 
     def _append_operation(self, func):
         self._operations.append(func)
