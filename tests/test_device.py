@@ -2,6 +2,7 @@
 # Licensed under the Apache License, Version 2.0.
 
 import base64
+import contextlib
 import json
 import os
 import pickle
@@ -11,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from toksearch.device import DEFAULT, DeviceSettings, UnknownDevice
+from toksearch.device import DEFAULT, DeviceSettings, UnknownDevice, native_env
 
 CMOD_PATH = "pelican://osg-htc.org:443::/fdp-cmod/cmod_archive/~t"
 
@@ -32,6 +33,12 @@ def _home(case):
     home = Path(tmp.name)
     (home / ".fdp" / "cache").mkdir(parents=True)
     return home
+
+
+@contextlib.contextmanager
+def _empty_home():
+    with tempfile.TemporaryDirectory() as tmp, _env(HOME=tmp):
+        yield
 
 
 class TestResolve(unittest.TestCase):
@@ -167,6 +174,81 @@ class TestInvariants(unittest.TestCase):
                "FDP_DEV_CMOD_BEARER_TOKEN": "secret-cmod"}
         s = DeviceSettings.resolve("cmod", env)
         self.assertNotIn("secret-cmod", repr(s))
+
+
+class TestNativeEnv(unittest.TestCase):
+    CMOD = DeviceSettings("cmod", (("MDS_PATH", "/cmod/tdi"),
+                                   ("default_tree_path", CMOD_PATH),
+                                   ("magnetics_path", "/cmod/mag")))
+
+    def test_default_does_nothing(self):
+        with _env(default_tree_path="d3d"):
+            with native_env(DEFAULT):
+                self.assertEqual(os.environ["default_tree_path"], "d3d")
+
+    def test_sets_the_devices_paths_and_restores_them(self):
+        with _env(default_tree_path="d3d", MDS_PATH="/d3d/tdi"), _empty_home():
+            with native_env(self.CMOD):
+                self.assertEqual(os.environ["default_tree_path"], CMOD_PATH)
+                self.assertEqual(os.environ["MDS_PATH"], "/cmod/tdi")
+                self.assertEqual(os.environ["magnetics_path"], "/cmod/mag")
+            self.assertEqual(os.environ["default_tree_path"], "d3d")
+            self.assertEqual(os.environ["MDS_PATH"], "/d3d/tdi")
+            self.assertNotIn("magnetics_path", os.environ)
+
+    def test_drops_another_devices_tree_variables(self):
+        with _env(efit01_path="/d3d/efit"), _empty_home():
+            with native_env(self.CMOD):
+                self.assertNotIn("efit01_path", os.environ)
+            self.assertEqual(os.environ["efit01_path"], "/d3d/efit")
+
+    def test_swaps_the_token(self):
+        with _env(BEARER_TOKEN="tok-d3d", FDP_DEFAULT_DEVICE="d3d",
+                  FDP_DEV_CMOD_BEARER_TOKEN="tok-cmod"):
+            with native_env(self.CMOD):
+                self.assertEqual(os.environ["BEARER_TOKEN"], "tok-cmod")
+            self.assertEqual(os.environ["BEARER_TOKEN"], "tok-d3d")
+
+    def test_no_token_for_the_device_means_none_inside(self):
+        with _env(BEARER_TOKEN="tok-d3d", FDP_DEFAULT_DEVICE="d3d"), _empty_home():
+            os.environ.pop("FDP_DEV_CMOD_BEARER_TOKEN", None)
+            with native_env(self.CMOD):
+                self.assertNotIn("BEARER_TOKEN", os.environ)
+            self.assertEqual(os.environ["BEARER_TOKEN"], "tok-d3d")
+
+    def test_the_catalog_pin_rides_in_the_settings(self):
+        pinned = self.CMOD.with_values(FDP_STORE_CATALOG="catalog_cmod")
+        with _env(FDP_STORE_CATALOG="catalog_d3d"), _empty_home():
+            with native_env(pinned):
+                self.assertEqual(os.environ["FDP_STORE_CATALOG"], "catalog_cmod")
+            with native_env(self.CMOD):
+                self.assertNotIn("FDP_STORE_CATALOG", os.environ)
+            self.assertEqual(os.environ["FDP_STORE_CATALOG"], "catalog_d3d")
+
+    def test_restores_on_exception(self):
+        with _env(default_tree_path="d3d"), _empty_home():
+            with self.assertRaises(KeyError):
+                with native_env(self.CMOD):
+                    raise KeyError("boom")
+            self.assertEqual(os.environ["default_tree_path"], "d3d")
+
+    def test_same_device_reentry_is_a_no_op(self):
+        pinned = self.CMOD.with_values(FDP_STORE_CATALOG="c")
+        with _env(default_tree_path="d3d"), _empty_home():
+            with native_env(pinned):
+                with native_env(self.CMOD):
+                    self.assertEqual(os.environ["FDP_STORE_CATALOG"], "c")
+                self.assertEqual(os.environ["default_tree_path"], CMOD_PATH)
+
+    def test_another_device_inside_raises(self):
+        mast = DeviceSettings("mast", (("x", "y"),))
+        with _empty_home():
+            with native_env(self.CMOD):
+                with self.assertRaises(RuntimeError):
+                    with native_env(mast):
+                        pass
+                with native_env(DEFAULT):
+                    self.assertEqual(os.environ["default_tree_path"], CMOD_PATH)
 
 
 if __name__ == "__main__":
