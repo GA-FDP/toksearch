@@ -12,17 +12,19 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import copy
 import gc
 import os
 import inspect
 import contextlib
 import xarray as xr
 import numpy as np
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 import uuid
 import warnings
 from abc import ABC, abstractmethod
 
+from ..device import DeviceSettings, native_env
 from ..provenance.hashing import callable_spec
 
 
@@ -127,6 +129,13 @@ class Signal(ABC):
             units of the signal in the fetch method.
     """
 
+    #: The device this signal belongs to, or None for any device. A subclass
+    #: that only makes sense for one device sets it on the class.
+    device: Optional[str] = None
+
+    # The settings this signal reads. None until bound or first used.
+    _settings = None
+
     def __init__(self):
         self._callback = None
         self._state = {}
@@ -138,8 +147,40 @@ class Signal(ABC):
     # because they are already reported as top-level spec keys; repeating them
     # inside "fields" would make two spellings of the same fact.
     _SPEC_BASE_ATTRS = frozenset(
-        {"_callback", "_state", "dims", "data_order", "with_units"}
+        {"_callback", "_state", "dims", "data_order", "with_units", "device"}
     )
+
+    @property
+    def settings(self) -> DeviceSettings:
+        """The device settings this signal reads.
+
+        Resolved on first use rather than at construction, so a class bound
+        to a device can be built anywhere; only reading needs `fdp run`.
+        """
+        if self._settings is None:
+            self._settings = DeviceSettings.resolve(self.device)
+        return self._settings
+
+    def bind(self, settings: DeviceSettings) -> "Signal":
+        """This signal for a pipeline reading *settings*' device.
+
+        Returns itself when nothing changes, otherwise a copy: the original
+        is never modified, so one signal object can serve two pipelines.
+        """
+        if self._settings is None and self.device is None and settings.device is None:
+            return self
+        if self._settings is not None and self._settings == settings:
+            return self
+        bound = copy.copy(self)
+        bound._settings = settings
+        bound._rebind()
+        return bound
+
+    def _rebind(self):
+        """Redo whatever construction derived from the device's settings.
+
+        Called on the copy ``bind`` returns. Most signals derive nothing.
+        """
 
     def spec(self) -> dict:
         """Return a canonical, JSON-serializable description of this signal.
@@ -167,6 +208,9 @@ class Signal(ABC):
             "callback": callable_spec(self._callback),
             "fields": fields,
         }
+        device = self._settings.device if self._settings is not None else self.device
+        if device is not None:
+            spec["device"] = device
         if incomplete:
             spec["spec_incomplete"] = True
         return spec
@@ -316,7 +360,7 @@ class Signal(ABC):
 
         SignalRegistry().register(self)
 
-        with _gc_disabled():
+        with native_env(self.settings), _gc_disabled():
             if self._gather_accepts_pin():
                 results = self.gather(shot, version=version, snapshot=snapshot)
             else:
