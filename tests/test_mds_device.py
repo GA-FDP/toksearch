@@ -7,7 +7,8 @@ import unittest
 from unittest import mock
 
 from toksearch.device import DEFAULT, DeviceSettings
-from toksearch.signal.mds import MdsLocalSignal, MdsRemoteSignal, MdsSignal
+from toksearch.signal.mds import (
+    MdsLocalSignal, MdsRemoteSignal, MdsSignal, MdsTreeRegistry)
 
 D3D_RELAY = "fdp://fdp-d3d-origin.example.org:8443/mdsip"
 CMOD_PATH = "pelican://osg-htc.org:443::/fdp-cmod/cmod_archive/~t"
@@ -85,6 +86,33 @@ class TestStorePath(unittest.TestCase):
                 r"\ip", "magnetics", None, settings=CMOD)
             # No root in C-Mod's settings: no store, so no path and no error.
             self.assertEqual(sig._store_path(1160930033, None, None), (None, None))
+
+
+class TestTreeRegistry(unittest.TestCase):
+    def setUp(self):
+        MdsTreeRegistry().reset()
+        self.addCleanup(MdsTreeRegistry().reset)
+
+    def test_same_tree_and_shot_on_two_devices_are_two_trees(self):
+        registry = MdsTreeRegistry()
+        with mock.patch.object(MdsTreeRegistry, "_open_tree",
+                               side_effect=lambda *a: mock.MagicMock()):
+            d3d = registry.open_tree("magnetics", 1234)
+            cmod = registry.open_tree("magnetics", 1234, device="cmod")
+            again = registry.open_tree("magnetics", 1234, device="cmod")
+        self.assertIsNot(d3d, cmod)
+        self.assertIs(cmod, again)
+        self.assertEqual(set(registry._tree_map["magnetics"]),
+                         {(1234, None, None), (1234, None, "cmod")})
+
+    def test_close_tree_sweeps_the_shot_on_every_device(self):
+        registry = MdsTreeRegistry()
+        with mock.patch.object(MdsTreeRegistry, "_open_tree",
+                               side_effect=lambda *a: mock.MagicMock()):
+            registry.open_tree("magnetics", 1234)
+            registry.open_tree("magnetics", 1234, device="cmod")
+        registry.close_tree("magnetics", 1234)
+        self.assertEqual(registry._tree_map["magnetics"], {})
 
 
 if __name__ == "__main__":

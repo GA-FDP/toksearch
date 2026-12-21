@@ -581,7 +581,7 @@ class LocalPinTest(unittest.TestCase):
         self.registry.reset()
 
     def capture_open(self, treename, shot, treepath=None, version=None,
-                     owner_shot=None):
+                     owner_shot=None, device=None):
         paths = dict(treepath.paths) if treepath is not None else {}
         self.seen.append(dict(treename=treename, shot=shot, version=version,
                               paths=paths))
