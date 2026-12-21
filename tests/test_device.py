@@ -7,11 +7,13 @@ import json
 import os
 import pickle
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
+from toksearch import device
 from toksearch.device import DEFAULT, DeviceSettings, UnknownDevice, native_env
 
 CMOD_PATH = "pelican://osg-htc.org:443::/fdp-cmod/cmod_archive/~t"
@@ -181,6 +183,9 @@ class TestNativeEnv(unittest.TestCase):
                                    ("default_tree_path", CMOD_PATH),
                                    ("magnetics_path", "/cmod/mag")))
 
+    def tearDown(self):
+        self.assertEqual(device._ACTIVE, [])
+
     def test_default_does_nothing(self):
         with _env(default_tree_path="d3d"):
             with native_env(DEFAULT):
@@ -249,6 +254,53 @@ class TestNativeEnv(unittest.TestCase):
                         pass
                 with native_env(DEFAULT):
                     self.assertEqual(os.environ["default_tree_path"], CMOD_PATH)
+
+    def test_device_settings_variables_survive_the_scope(self):
+        with _env(FDP_DEV_CMOD_default_tree_path=CMOD_PATH,
+                  FDP_DEV_CMOD_MDS_PATH="/cmod/tdi",
+                  FDP_DEV_D3D_efit01_path="/d3d/efit"), _empty_home():
+            cmod = DeviceSettings.resolve("cmod")
+            with native_env(cmod):
+                self.assertEqual(os.environ["FDP_DEV_CMOD_default_tree_path"], CMOD_PATH)
+                self.assertEqual(os.environ["FDP_DEV_D3D_efit01_path"], "/d3d/efit")
+                self.assertEqual(DeviceSettings.resolve("cmod"), cmod)
+
+    def test_uppercase_path_variables_are_left_alone(self):
+        with _env(LD_LIBRARY_PATH="/lib/x"), _empty_home():
+            with native_env(self.CMOD):
+                self.assertEqual(os.environ["LD_LIBRARY_PATH"], "/lib/x")
+
+    def test_thread_inside_a_scope_for_the_same_device(self):
+        seen = []
+
+        def read():
+            with native_env(self.CMOD):
+                seen.append(os.environ["default_tree_path"])
+
+        with _empty_home():
+            with native_env(self.CMOD):
+                t = threading.Thread(target=read)
+                t.start()
+                t.join(timeout=10)
+                self.assertFalse(t.is_alive())
+        self.assertEqual(seen, [CMOD_PATH])
+
+    def test_nested_scopes_pinning_different_catalogs_raise(self):
+        with _empty_home():
+            with native_env(self.CMOD.with_values(FDP_STORE_CATALOG="a")):
+                with self.assertRaises(RuntimeError):
+                    with native_env(self.CMOD.with_values(FDP_STORE_CATALOG="b")):
+                        pass
+                with native_env(self.CMOD.with_values(FDP_STORE_CATALOG="a")):
+                    pass
+
+    def test_fork_gives_the_child_a_fresh_lock(self):
+        before = device._LOCK
+        pid = os.fork()
+        if pid == 0:
+            os._exit(0 if device._LOCK is not before else 1)
+        _, status = os.waitpid(pid, 0)
+        self.assertEqual(os.waitstatus_to_exitcode(status), 0)
 
 
 if __name__ == "__main__":
