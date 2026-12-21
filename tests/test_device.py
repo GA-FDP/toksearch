@@ -26,8 +26,12 @@ def _env(**kw):
     return mock.patch.dict(os.environ, kw)
 
 
-def _empty_home():
-    return mock.patch.object(Path, "home", return_value=Path(tempfile.mkdtemp()))
+def _home(case):
+    tmp = tempfile.TemporaryDirectory()
+    case.addCleanup(tmp.cleanup)
+    home = Path(tmp.name)
+    (home / ".fdp" / "cache").mkdir(parents=True)
+    return home
 
 
 class TestResolve(unittest.TestCase):
@@ -84,8 +88,7 @@ class TestToken(unittest.TestCase):
 
     def test_raw_token_belongs_to_the_default_device(self):
         env = {"BEARER_TOKEN": "tok-d3d", "FDP_DEFAULT_DEVICE": "d3d"}
-        with _empty_home():
-            self.assertIsNone(self.CMOD.token(env))
+        self.assertIsNone(self.CMOD.token(env, home=_home(self)))
 
     def test_raw_token_used_when_the_device_is_the_default(self):
         env = {"BEARER_TOKEN": "tok", "FDP_DEFAULT_DEVICE": "cmod"}
@@ -95,20 +98,75 @@ class TestToken(unittest.TestCase):
         self.assertEqual(self.CMOD.token({"BEARER_TOKEN": "tok"}), "tok")
 
     def test_expired_env_token_falls_through_to_the_stored_one(self):
-        home = Path(tempfile.mkdtemp())
-        (home / ".fdp" / "cache").mkdir(parents=True)
+        home = _home(self)
         fresh = _jwt(3600)
         (home / ".fdp" / "cache" / "cmod.token").write_text(fresh)
         env = {"FDP_DEV_CMOD_BEARER_TOKEN": _jwt(-60)}
         self.assertEqual(self.CMOD.token(env, home=home), fresh)
 
     def test_default_falls_back_to_the_default_devices_stored_token(self):
-        home = Path(tempfile.mkdtemp())
-        (home / ".fdp" / "cache").mkdir(parents=True)
+        home = _home(self)
         fresh = _jwt(3600)
         (home / ".fdp" / "cache" / "d3d.token").write_text(fresh)
         self.assertEqual(DEFAULT.token({"FDP_DEFAULT_DEVICE": "d3d"}, home=home), fresh)
         self.assertIsNone(DEFAULT.token({}, home=home))
+
+    def test_blank_env_token_loses_to_the_stored_one(self):
+        home = _home(self)
+        fresh = _jwt(3600)
+        (home / ".fdp" / "cache" / "cmod.token").write_text(fresh)
+        for blank in ("", "  \n"):
+            env = {"FDP_DEV_CMOD_BEARER_TOKEN": blank}
+            self.assertEqual(self.CMOD.token(env, home=home), fresh)
+
+    def test_env_token_is_stripped(self):
+        env = {"FDP_DEV_CMOD_BEARER_TOKEN": " tok\n"}
+        self.assertEqual(self.CMOD.token(env), "tok")
+
+    def test_default_device_name_matches_by_prefix(self):
+        env = {"BEARER_TOKEN": "tok", "FDP_DEFAULT_DEVICE": "CMOD"}
+        self.assertEqual(self.CMOD.token(env), "tok")
+        mastu = DeviceSettings("mast-u", (("a", "1"),))
+        env = {"BEARER_TOKEN": "tok", "FDP_DEFAULT_DEVICE": "mast_u"}
+        self.assertEqual(mastu.token(env), "tok")
+
+    def test_default_with_a_raw_token(self):
+        self.assertEqual(DEFAULT.token({"BEARER_TOKEN": "tok"}), "tok")
+
+    def test_default_expired_raw_token_falls_back_to_the_legacy_file(self):
+        home = _home(self)
+        fresh = _jwt(3600)
+        (home / ".fdp" / "token").write_text(fresh)
+        env = {"BEARER_TOKEN": _jwt(-60)}
+        self.assertEqual(DEFAULT.token(env, home=home), fresh)
+
+    def test_default_without_a_default_device_reads_the_legacy_file(self):
+        home = _home(self)
+        fresh = _jwt(3600)
+        (home / ".fdp" / "token").write_text(fresh)
+        self.assertEqual(DEFAULT.token({}, home=home), fresh)
+
+
+class TestInvariants(unittest.TestCase):
+    def test_with_values_refuses_a_token(self):
+        s = DeviceSettings("cmod", (("a", "1"),))
+        with self.assertRaises(ValueError):
+            s.with_values(BEARER_TOKEN="secret")
+
+    def test_with_values_refuses_the_default_device(self):
+        with self.assertRaises(ValueError):
+            DEFAULT.with_values(FDP_STORE_CATALOG="c")
+
+    def test_values_are_normalized(self):
+        s = DeviceSettings("cmod", [("b", "2"), ("a", "1")])
+        self.assertEqual(s.values, (("a", "1"), ("b", "2")))
+        self.assertEqual(s, DeviceSettings("cmod", (("a", "1"), ("b", "2"))))
+
+    def test_repr_never_holds_the_token(self):
+        env = {"FDP_DEV_CMOD_default_tree_path": CMOD_PATH,
+               "FDP_DEV_CMOD_BEARER_TOKEN": "secret-cmod"}
+        s = DeviceSettings.resolve("cmod", env)
+        self.assertNotIn("secret-cmod", repr(s))
 
 
 if __name__ == "__main__":
