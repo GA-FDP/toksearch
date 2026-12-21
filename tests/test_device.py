@@ -288,6 +288,19 @@ class TestNativeEnv(unittest.TestCase):
                 self.assertFalse(t.is_alive())
         self.assertEqual(seen, [CMOD_PATH])
 
+    def test_a_pin_the_active_scope_lacks_raises(self):
+        with _empty_home():
+            with native_env(self.CMOD):
+                with self.assertRaises(RuntimeError):
+                    with native_env(self.CMOD.with_values(FDP_STORE_CATALOG="a")):
+                        pass
+
+    def test_an_unpinned_scope_inside_a_pinned_one_is_allowed(self):
+        with _empty_home():
+            with native_env(self.CMOD.with_values(FDP_STORE_CATALOG="a")):
+                with native_env(self.CMOD):
+                    self.assertEqual(os.environ["FDP_STORE_CATALOG"], "a")
+
     def test_nested_scopes_pinning_different_catalogs_raise(self):
         with _empty_home():
             with native_env(self.CMOD.with_values(FDP_STORE_CATALOG="a")):
