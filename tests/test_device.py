@@ -265,11 +265,12 @@ class TestNativeEnv(unittest.TestCase):
             self.assertEqual(os.environ["MDS_PATH"], "/d3d/tdi")
             self.assertNotIn("magnetics_path", os.environ)
 
-    def test_drops_another_devices_tree_variables(self):
-        with _env(efit01_path="/d3d/efit"), _empty_home():
+    def test_other_names_pass_through(self):
+        with _env(efit01_path="/d3d/efit", PTDATA_LOC="1"), _empty_home():
             with native_env(self.CMOD):
-                self.assertNotIn("efit01_path", os.environ)
-            self.assertEqual(os.environ["efit01_path"], "/d3d/efit")
+                self.assertEqual(os.environ["efit01_path"], "/d3d/efit")
+                self.assertEqual(os.environ["PTDATA_LOC"], "1")
+                self.assertEqual(os.environ["default_tree_path"], CMOD_PATH)
 
     def test_swaps_the_token(self):
         with _env(BEARER_TOKEN="tok-d3d", FDP_DEFAULT_DEVICE="d3d",
@@ -287,12 +288,46 @@ class TestNativeEnv(unittest.TestCase):
 
     def test_the_catalog_pin_rides_in_the_settings(self):
         pinned = self.CMOD.with_values(FDP_STORE_CATALOG="catalog_cmod")
-        with _env(FDP_STORE_CATALOG="catalog_d3d"), _empty_home():
+        with _env(FDP_STORE_CATALOG="catalog_d3d", FDP_DEFAULT_DEVICE="d3d"), _empty_home():
             with native_env(pinned):
                 self.assertEqual(os.environ["FDP_STORE_CATALOG"], "catalog_cmod")
             with native_env(self.CMOD):
                 self.assertNotIn("FDP_STORE_CATALOG", os.environ)
             self.assertEqual(os.environ["FDP_STORE_CATALOG"], "catalog_d3d")
+
+    def test_the_default_device_keeps_the_plain_catalog(self):
+        d3d = DeviceSettings("d3d", (("default_tree_path", "d3d"),))
+        with _env(FDP_STORE_CATALOG="catalog_d3d", FDP_DEFAULT_DEVICE="d3d",
+                  default_tree_path="d3d", BEARER_TOKEN="tok"):
+            with native_env(d3d):
+                self.assertEqual(os.environ["FDP_STORE_CATALOG"], "catalog_d3d")
+                self.assertIsNone(device._ACTIVE)
+
+    def test_no_change_takes_no_lock(self):
+        d3d = DeviceSettings("d3d", (("default_tree_path", "d3d"),
+                                     ("MDS_PATH", "/d3d/tdi")))
+        errors = []
+
+        def read():
+            try:
+                with native_env(d3d):
+                    pass
+            except RuntimeError as e:
+                errors.append(e)
+
+        with _env(FDP_DEFAULT_DEVICE="d3d", default_tree_path="d3d",
+                  MDS_PATH="/d3d/tdi", BEARER_TOKEN="tok"):
+            with native_env(d3d):
+                self.assertIsNone(device._ACTIVE)
+                th = threading.Thread(target=read)
+                th.start()
+                th.join(timeout=10)
+        self.assertEqual(errors, [])
+
+    def test_a_scope_that_changes_something_takes_the_slot(self):
+        with _env(FDP_DEFAULT_DEVICE="d3d", default_tree_path="d3d"), _empty_home():
+            with native_env(self.CMOD):
+                self.assertEqual(device._ACTIVE.device, "cmod")
 
     def test_restores_on_exception(self):
         with _env(default_tree_path="d3d"), _empty_home():

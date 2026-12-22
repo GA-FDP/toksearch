@@ -14,11 +14,15 @@
 """Which device a read is for.
 
 `fdp run` exports every installed device's settings as
-``FDP_DEV_<DEV>_<VAR>`` and gives only the default device the raw names
-(``default_tree_path``, ``BEARER_TOKEN``, ...). A pipeline for another device
-snapshots that device's settings once, in the driver, and carries them to its
-workers pickled with the pipeline. Its token is never in the snapshot: each
-scope reads it in the worker, from the environment or from ``~/.fdp``.
+``FDP_DEV_<DEV>_<VAR>`` and gives only the default device the plain names
+(``default_tree_path``, ``BEARER_TOKEN``, ...). A read runs as one device:
+its ``FDP_DEV_<DEV>_*`` values override the plain names and everything else
+passes through. Without ``FDP_DEV_<DEV>_*`` settings, the default device (or
+any device when no default is named) reads the plain environment (see
+`DeviceSettings.for_device`). A pipeline snapshots its device's settings
+once, in the driver, and carries them to its workers pickled with the
+pipeline. The token is never in the snapshot: each scope reads it in the
+worker, from the environment or from ``~/.fdp``.
 """
 
 import os
@@ -88,7 +92,8 @@ class DeviceSettings:
         if not vals:
             raise UnknownDevice(
                 "no {}* settings: is the {} device package installed, and is "
-                "this running under `fdp run`?".format(env_prefix(device), device))
+                "this running under `fdp run`? or set FDP_DEFAULT_DEVICE={} to "
+                "read the plain environment".format(env_prefix(device), device, device))
         return cls(device, tuple(sorted(vals.items())))
 
     @classmethod
@@ -174,12 +179,10 @@ class DeviceSettings:
 DEFAULT = DeviceSettings()
 
 
-_ALWAYS_MANAGED = frozenset({"MDS_PATH", TOKEN, CATALOG})
-
 # Guards only the check-and-set at entry and exit, never the caller's reads.
 _LOCK = threading.Lock()
 
-# The one active named-device scope, or None.
+# The one active scope that changed the environment, or None.
 _ACTIVE = None
 
 
@@ -191,13 +194,24 @@ class _Scope:
     depth: int = 1
 
 
-def _managed(name):
-    # Lowercase "_path" only: MDSplus tree variables are lowercase, and an
-    # uppercase match would catch LD_LIBRARY_PATH and the like. FDP_DEV_*
-    # names are where the settings come from and must survive every scope.
-    if name.startswith(PREFIX):
-        return False
-    return name.endswith("_path") or name in _ALWAYS_MANAGED
+def _wanted(settings):
+    """What a read of *settings*' device needs: name -> value, None = unset.
+
+    Every ``FDP_DEV_<DEV>_X`` in the snapshot overrides plain ``X``; any
+    other name is left as it is. The token and the catalog pin are resolved
+    for the device. The plain ones belong to the default device, so another
+    device without its own gets none: one device's token never reaches
+    another device's origin.
+    """
+    want = dict(settings.values)
+    want[TOKEN] = settings.token()
+    if CATALOG not in want and not settings.is_default():
+        want[CATALOG] = None
+    return want
+
+
+def _changes(want):
+    return {k: v for k, v in want.items() if os.environ.get(k) != v}
 
 
 def _restore(saved):
@@ -208,30 +222,26 @@ def _restore(saved):
             os.environ[k] = v
 
 
-def _apply(settings):
-    want = {k: v for k, v in settings.values if _managed(k)}
-    token = settings.token()
-    if token:
-        want[TOKEN] = token
-    drop = ({k for k in os.environ if _managed(k)} | _ALWAYS_MANAGED) - set(want)
-    saved = {k: os.environ.get(k) for k in set(want) | drop}
+def _apply(changes):
+    saved = {k: os.environ.get(k) for k in changes}
     try:
-        for k in drop:
-            os.environ.pop(k, None)
-        for k, v in want.items():
-            os.environ[k] = v
+        for k, v in changes.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
     except BaseException:
         _restore(saved)
         raise
     return saved
 
 
-def _enter(settings):
+def _enter(settings, changes):
     global _ACTIVE
     me = threading.get_ident()
     with _LOCK:
         if _ACTIVE is None:
-            _ACTIVE = _Scope(settings.device, me, _apply(settings))
+            _ACTIVE = _Scope(settings.device, me, _apply(changes))
         elif _ACTIVE.owner != me:
             raise RuntimeError(
                 "device scopes are single-threaded: a {!r} scope is active "
@@ -257,23 +267,30 @@ def _exit():
 def native_env(settings):
     """Show the native libraries *settings*' device for the duration.
 
-    For a named device, sets its ``MDS_PATH``, lowercase ``*_path`` tree
-    variables, token and ``FDP_STORE_CATALOG``, removes any of those it does
-    not supply, and restores them exactly when the outermost scope exits.
-    Only lowercase ``*_path`` names are managed (MDSplus tree variables are
-    lowercase; uppercase would catch ``LD_LIBRARY_PATH``), never the
-    ``FDP_DEV_*`` names the settings come from. The default device changes
-    nothing.
+    For a named device, every ``FDP_DEV_<DEV>_X`` it has overrides plain
+    ``X``; every other name passes through untouched. ``BEARER_TOKEN`` is the
+    device's token (unset if it has none) and ``FDP_STORE_CATALOG`` the pin
+    the settings carry; without one, the default device keeps the plain pin
+    and another device gets none. Everything is restored exactly when the
+    outermost scope exits. `DEFAULT` changes nothing.
 
-    Scopes are single-threaded: one thread at a time may hold one, and may
-    nest scopes for the same device. A nested scope for the same device
-    keeps the outer scope's settings. Another thread entering, or another
-    device in the same thread, raises `RuntimeError`.
+    A scope that would change nothing touches nothing and takes no lock: a
+    pipeline reading the default device under `fdp run` is that case.
+    Otherwise scopes are single-threaded: one thread at a time may hold one,
+    and may nest scopes for the same device (the outer scope's settings
+    stay). Another thread entering, or another device in the same thread,
+    raises `RuntimeError`.
     """
     if settings.device is None:
         yield
         return
-    _enter(settings)
+    changes = _changes(_wanted(settings))
+    # Inside an active scope the environment already looks changed-to, so
+    # "no change" there still has to pass the owner and device checks.
+    if not changes and _ACTIVE is None:
+        yield
+        return
+    _enter(settings, changes)
     try:
         yield
     finally:
