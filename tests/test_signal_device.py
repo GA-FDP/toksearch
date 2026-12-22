@@ -172,6 +172,12 @@ class TestClassDeviceSettings(unittest.TestCase):
             with self.assertRaises(UnknownDevice):
                 _D3dClassSignal().settings
 
+    def test_spec_keeps_the_class_device_after_a_read(self):
+        with _clean_env():
+            sig = _D3dClassSignal()
+            sig.fetch(1)
+            self.assertEqual(sig.spec()["device"], "d3d")
+
 
 if __name__ == "__main__":
     unittest.main()

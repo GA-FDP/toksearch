@@ -213,7 +213,7 @@ class Signal(ABC):
             "callback": callable_spec(self._callback),
             "fields": fields,
         }
-        device = self._settings.device if self._settings is not None else self.device
+        device = (self._settings.device if self._settings is not None else None) or self.device
         if device is not None:
             spec["device"] = device
         if incomplete:
