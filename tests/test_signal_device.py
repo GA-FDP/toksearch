@@ -121,5 +121,57 @@ class TestSpec(unittest.TestCase):
         self.assertEqual(_D3DOnly().spec()["device"], "d3d")
 
 
+class _D3dClassSignal(Signal):
+    device = "d3d"
+
+    def __init__(self):
+        super().__init__()
+        self.with_units = False
+
+    def _spec_fields(self):
+        return {}
+
+    def gather(self, shot, version=None, snapshot=None):
+        return {"data": [0], "times": [0]}
+
+    def cleanup_shot(self, shot):
+        pass
+
+    def cleanup(self):
+        pass
+
+
+def _clean_env(**kw):
+    base = {k: v for k, v in os.environ.items()
+            if not k.startswith("FDP_DEV_")
+            and k not in ("FDP_DEFAULT_DEVICE", "BEARER_TOKEN", "FDP_STORE_CATALOG")}
+    base.update(kw)
+    return mock.patch.dict(os.environ, base, clear=True)
+
+
+class TestClassDeviceSettings(unittest.TestCase):
+    def test_builds_anywhere(self):
+        with _clean_env(FDP_DEFAULT_DEVICE="cmod"):
+            _D3dClassSignal()
+
+    def test_its_snapshot_under_fdp_run(self):
+        with _clean_env(FDP_DEFAULT_DEVICE="cmod", FDP_DEV_D3D_default_tree_path="x"):
+            self.assertEqual(_D3dClassSignal().settings.device, "d3d")
+
+    def test_the_plain_environment_when_d3d_is_the_default(self):
+        with _clean_env(FDP_DEFAULT_DEVICE="d3d"):
+            self.assertIs(_D3dClassSignal().settings, DEFAULT)
+
+    def test_the_plain_environment_outside_fdp_run(self):
+        with _clean_env():
+            self.assertIs(_D3dClassSignal().settings, DEFAULT)
+            self.assertEqual(_D3dClassSignal().fetch(1)["data"], [0])
+
+    def test_unknown_when_another_device_is_the_default(self):
+        with _clean_env(FDP_DEFAULT_DEVICE="cmod"):
+            with self.assertRaises(UnknownDevice):
+                _D3dClassSignal().settings
+
+
 if __name__ == "__main__":
     unittest.main()

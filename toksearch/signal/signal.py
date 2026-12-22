@@ -156,9 +156,12 @@ class Signal(ABC):
 
         Resolved on first use rather than at construction, so a class bound
         to a device can be built anywhere; only reading needs `fdp run`.
+        Without that device's ``FDP_DEV_*`` settings, a signal of the default
+        device (or of any device when no default is named) reads the plain
+        environment.
         """
         if self._settings is None:
-            self._settings = DeviceSettings.resolve(self.device)
+            self._settings = DeviceSettings.for_device(self.device)
         return self._settings
 
     def bind(self, settings: DeviceSettings) -> "Signal":
