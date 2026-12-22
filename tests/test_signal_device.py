@@ -93,7 +93,7 @@ class TestBind(unittest.TestCase):
         self.assertEqual(back.spec(), bound.spec())
 
     def test_a_class_device_is_resolved_lazily(self):
-        with mock.patch.dict(os.environ, {}, clear=True):
+        with mock.patch.dict(os.environ, {"FDP_DEFAULT_DEVICE": "cmod"}, clear=True):
             sig = _D3DOnly()                       # constructing never needs fdp run
             with self.assertRaises(UnknownDevice):
                 sig.fetch(1)
