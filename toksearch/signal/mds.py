@@ -87,7 +87,7 @@ from .store_path import (
     shared_tree_paths,
     shot_tree_paths,
 )
-from ..device import DEFAULT, DeviceSettings
+from ..device import DEFAULT
 from ..utilities.utilities import set_env
 
 _log = logging.getLogger(__name__)
@@ -530,6 +530,15 @@ class MdsLocalSignal(Signal):
         MdsTreeRegistry().close_all_trees()
 
 
+def _unrecognized_scheme(scheme, location):
+    return ValueError(
+        f"Unrecognized scheme {scheme!r} in MdsSignal location {location!r}. "
+        f"Use 'remote://<server>' for a plain mdsip server, one of "
+        f"{sorted(MDSIP_TRANSPORT_SCHEMES)} for a specific MDSplus "
+        f"transport, or a path with no scheme for a tree path."
+    )
+
+
 class MdsSignal(Signal):
 
     def __init__(
@@ -593,36 +602,45 @@ class MdsSignal(Signal):
 
         if device is not None:
             self.device = device
-            # Eager, unlike Signal.settings: the transport choice below needs it.
-            self._settings = DeviceSettings.resolve(device)
-
+        self._check_location(location)
         self.location = location
-        self.sig = self.create_local_or_remote_signal(
-            expression, treename, location, settings=self.settings,
-            dims=dims, data_order=data_order, fetch_units=fetch_units
-        )
-        self.dims = self.sig.dims
-        self.data_order = self.sig.data_order
-        self.with_units = self.sig.with_units
+        self.expression = expression
+        self.treename = treename
+        self.set_dims(dims, data_order or dims)
+        self.with_units = fetch_units
+        self._sig = None
+
+    @property
+    def sig(self):
+        """The reader (an MdsRemoteSignal or MdsLocalSignal), chosen at first
+        use from this signal's device settings. Choosing late means building
+        an MdsSignal reads no environment; only reading needs `fdp run`."""
+        if self._sig is None:
+            self._sig = self.create_local_or_remote_signal(
+                self.expression, self.treename, self.location,
+                settings=self.settings, dims=self.dims,
+                data_order=self.data_order, fetch_units=self.with_units)
+        return self._sig
+
+    @staticmethod
+    def _check_location(location):
+        """Refuse a location with an unknown scheme now, not at first read."""
+        if isinstance(location, str) and "://" in location:
+            scheme = urlparse(location).scheme.lower()
+            if scheme != "remote" and scheme not in MDSIP_TRANSPORT_SCHEMES:
+                raise _unrecognized_scheme(scheme, location)
 
     def _rebind(self):
-        """Choose the transport again, for the device this copy is bound to."""
-        self.sig = self.create_local_or_remote_signal(
-            self.sig.expression, self.sig.treename, self.location,
-            settings=self._settings, dims=self.dims,
-            data_order=self.data_order, fetch_units=self.with_units)
+        """The copy chooses its own transport, for its device, at first use."""
+        self._sig = None
 
     def _spec_fields(self):
-        # MdsSignal itself never stores expression/treename -- __init__ hands
-        # them straight to create_local_or_remote_signal and keeps only the
-        # resulting self.sig (an MdsLocalSignal or MdsRemoteSignal), so those
-        # two fields are read back off it rather than off self.
         location = self.location
         if hasattr(location, "_spec_value"):
             location = location._spec_value()
         return {
-            "expression": self.sig.expression,
-            "treename": self.sig.treename,
+            "expression": self.expression,
+            "treename": self.treename,
             "location": location,
         }
 
@@ -655,6 +673,9 @@ class MdsSignal(Signal):
             path_kwargs = {}
 
             tree_var = MdsTreePath.variable_name(treename)
+            # From the device's settings, never os.environ: inside another
+            # device's scope the plain FDP_MDSIP_URL is still the default
+            # device's (the overlay passes names a device lacks through).
             mdsip_url = settings.get("FDP_MDSIP_URL")
 
             # A per-tree path is an explicit override and wins. Otherwise
@@ -716,12 +737,7 @@ class MdsSignal(Signal):
             # scheme nor the path may be dropped the way 'remote://' drops them.
             return MdsRemoteSignal(expression, treename, location, **kwargs)
 
-        raise ValueError(
-            f"Unrecognized scheme {scheme!r} in MdsSignal location {location!r}. "
-            f"Use 'remote://<server>' for a plain mdsip server, one of "
-            f"{sorted(MDSIP_TRANSPORT_SCHEMES)} for a specific MDSplus "
-            f"transport, or a path with no scheme for a tree path."
-        )
+        raise _unrecognized_scheme(scheme, location)
 
 
     def gather(self, shot, version=None, snapshot=None, tree_shot=None):

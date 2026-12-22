@@ -189,23 +189,23 @@ class TestMdsSignal(unittest.TestCase):
 
         with set_env("TOKSEARCH_MDS_DEFAULT", default_location):
             sig = MdsSignal("blah", "efit01")
-        self.assertIsInstance(sig.sig, MdsRemoteSignal)
-        self.assertEqual(sig.sig.server, server)
+            self.assertIsInstance(sig.sig, MdsRemoteSignal)
+            self.assertEqual(sig.sig.server, server)
 
     def test_fdp_location_grabbed_from_environment(self):
         url = "fdp://origin.example.org:8443/mdsip"
         with set_env("TOKSEARCH_MDS_DEFAULT", url):
             sig = MdsSignal("blah", "efit01")
-        self.assertIsInstance(sig.sig, MdsRemoteSignal)
-        self.assertEqual(sig.sig.server, url)
+            self.assertIsInstance(sig.sig, MdsRemoteSignal)
+            self.assertEqual(sig.sig.server, url)
 
     def test_local_location_grabbed_from_environment(self):
         default_location = "/some/fake/path"
         with set_env("TOKSEARCH_MDS_DEFAULT", default_location):
             sig = MdsSignal("blah", "efit01")
-        self.assertIsInstance(sig.sig, MdsLocalSignal)
-        self.assertIsInstance(sig.sig.treepath, MdsTreePath)
-        self.assertEqual(sig.sig.treepath.paths["efit01"], default_location)
+            self.assertIsInstance(sig.sig, MdsLocalSignal)
+            self.assertIsInstance(sig.sig.treepath, MdsTreePath)
+            self.assertEqual(sig.sig.treepath.paths["efit01"], default_location)
 
     def test_create_local_mdsignal(self):
         sig = MdsSignal("blah", "efit01", location="blah")
