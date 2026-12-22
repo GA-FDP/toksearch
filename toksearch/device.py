@@ -272,7 +272,9 @@ def native_env(settings):
     device's token (unset if it has none) and ``FDP_STORE_CATALOG`` the pin
     the settings carry; without one, the default device keeps the plain pin
     and another device gets none. Everything is restored exactly when the
-    outermost scope exits. `DEFAULT` changes nothing.
+    outermost scope exits. `DEFAULT` changes nothing. An expired plain token
+    is replaced by the stored one, which makes a default-device scope a
+    changing one (it then takes the single-thread slot).
 
     A scope that would change nothing touches nothing and takes no lock: a
     pipeline reading the default device under `fdp run` is that case.

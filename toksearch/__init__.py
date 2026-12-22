@@ -142,28 +142,33 @@ from a catalog it did not report. To compare catalogs, run one process each.
 Reading another device
 ======================
 
-Shot numbers belong to one device, so a pipeline reads one device. Without
-``device=`` it reads the default one, as before; name another and it reads
-that, in the same process, under plain ``fdp run``::
+Shot numbers belong to one device, so a pipeline reads one device, in the
+same process as pipelines for other devices, under plain ``fdp run``::
 
     d3d  = Pipeline(d3d_shots)
+    d3d.fetch("ip", PtDataSignal("ip"))          # PtDataSignal is d3d's
     cmod = Pipeline(cmod_shots, device="cmod")
-    d3d.fetch("ip", MdsSignal(r"\\ipmhd", "efit01"))
     cmod.fetch("ip", MdsSignal(r"\\ip", "magnetics"))
 
-Signals bind to the pipeline, they do not select its device. An unbound
-signal takes the pipeline's device. A signal bound to another named device
-raises ``ValueError`` at ``fetch()``. Binding to the default device never
-overrides a signal's own named device. A signal used on its own reads its
-own device, or the default: ``MdsSignal(r"\\ip", "magnetics",
-device="cmod").fetch(shot)``.
+Which device: ``device=`` if given; else the device of any signal bound to
+one (``PtDataSignal`` and ``CakeSignal`` are d3d's, ``MastSignal`` mast's);
+else the default device. Signals with no device of their own (``MdsSignal``,
+``ZarrSignal``) read the pipeline's device, whatever order they were fetched
+in. Two signals bound to different devices, or one bound to a device other
+than ``device=``, raise ``ValueError`` at ``fetch()``. A signal used on its
+own reads its own device, or the default:
+``MdsSignal(r"\\ip", "magnetics", device="cmod").fetch(shot)``.
+
+Each read runs as its device: every ``FDP_DEV_<DEV>_X`` variable overrides
+plain ``X`` for the read, and everything else passes through. Under ``fdp
+run`` a pipeline reading the default device changes nothing at all.
 
 To use two devices in one process, run two pipelines one after the other,
 serial or multiprocessing. Named-device scopes are single-threaded: one
 thread at a time, and only one device at a time.
 
 Each record (its fetches and your ``map`` and ``where`` functions) runs with
-the device's tree paths and token in ``os.environ``, restored afterwards.
+the device's variables and token in ``os.environ``, restored afterwards.
 Tokens are never stored in the pipeline: each open in the worker reads one,
 first from ``FDP_DEV_<DEV>_BEARER_TOKEN``, then the raw ``BEARER_TOKEN`` when
 the default device is this one or unset, then ``fdp login``'s
