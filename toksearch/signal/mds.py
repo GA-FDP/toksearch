@@ -606,7 +606,7 @@ class MdsSignal(Signal):
         self.location = location
         self.expression = expression
         self.treename = treename
-        self.set_dims(dims, data_order or dims)
+        self.set_dims(dims, data_order)
         self.with_units = fetch_units
         self._sig = None
 
