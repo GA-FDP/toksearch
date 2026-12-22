@@ -298,10 +298,11 @@ def _apply_operations(record, operations):
 class _DeviceScope(object):
     """Run a record's operations inside its device's native environment.
 
-    Pipeline.compute wraps the whole operation list in one of these for a
-    pipeline that names a device, so every backend gets it through the
-    operations it already sends to its workers, and the settings (including
-    the run's catalog pin) travel pickled with it.
+    Pipeline.compute wraps the whole operation list in one of these for every
+    record of a pipeline whose settings name a device (under ``fdp run``, the
+    default device's too); a scope that changes nothing takes no lock. Every
+    backend gets it through the operations it already sends to its workers,
+    and the settings (including the run's catalog pin) travel pickled with it.
     """
 
     def __init__(self, settings, operations):

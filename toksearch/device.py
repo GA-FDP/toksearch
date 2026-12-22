@@ -92,8 +92,8 @@ class DeviceSettings:
         if not vals:
             raise UnknownDevice(
                 "no {}* settings: is the {} device package installed, and is "
-                "this running under `fdp run`? or set FDP_DEFAULT_DEVICE={} to "
-                "read the plain environment".format(env_prefix(device), device, device))
+                "this running under `fdp run`? or, outside `fdp run` with your own "
+                "exports, set FDP_DEFAULT_DEVICE={} to read the plain environment".format(env_prefix(device), device, device))
         return cls(device, tuple(sorted(vals.items())))
 
     @classmethod

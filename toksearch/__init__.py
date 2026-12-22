@@ -162,10 +162,14 @@ own reads its own device, or the default:
 Each read runs as its device: every ``FDP_DEV_<DEV>_X`` variable overrides
 plain ``X`` for the read, and everything else passes through. Under ``fdp
 run`` a pipeline reading the default device changes nothing at all.
+To change a device setting for a pipeline, set ``FDP_DEV_<DEV>_X``, not ``X``:
+the scope puts the device's value back for each read.
 
 To use two devices in one process, run two pipelines one after the other,
-serial or multiprocessing. Named-device scopes are single-threaded: one
+serial or multiprocessing. Scopes that change the environment are single-threaded: one
 thread at a time, and only one device at a time.
+A continuation that settles a device does not change its parent: give
+``device=`` on the first pipeline when the parent's signals are unbound.
 
 Each record (its fetches and your ``map`` and ``where`` functions) runs with
 the device's variables and token in ``os.environ``, restored afterwards.
@@ -174,7 +178,9 @@ first from ``FDP_DEV_<DEV>_BEARER_TOKEN``, then the raw ``BEARER_TOKEN`` when
 the default device is this one or unset, then ``fdp login``'s
 ``~/.fdp/cache/<device>.token``, then ``~/.fdp/token``. On a Ray cluster
 whose nodes do not share a home directory, each node needs
-``~/.fdp/cache/<device>.token``.
+``~/.fdp/cache/<device>.token``. Workers receive the driver's device settings,
+including library paths, so Ray nodes need the environment installed at the
+same path.
 
 Datasets and Alignment
 ======================
