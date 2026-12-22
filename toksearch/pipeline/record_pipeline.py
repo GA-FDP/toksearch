@@ -325,10 +325,12 @@ class Pipeline:
                 The parent can also be a PipelineSource, although typically this
                 is handled internally.
             device: The device this pipeline's shots belong to, by its fdp
-                name (e.g. 'cmod'). None is the default device. Shot numbers
-                only mean something within one device, so a pipeline reads
-                one device; a continuation of another pipeline inherits its
-                device and cannot name a different one.
+                name (e.g. 'cmod'). If None, the device of the first fetched
+                signal bound to one (e.g. PtDataSignal is d3d's), else the
+                default device. Shot numbers only mean something within one
+                device, so a pipeline reads one device; a continuation
+                inherits whatever its parent settled and cannot name a
+                different one.
         """
 
         if isinstance(parent, Pipeline):
@@ -800,7 +802,8 @@ class Pipeline:
         if self._device is not None:
             if device != self._device:
                 raise ValueError(
-                    "{} reads {!r}, and this pipeline reads {!r}. A pipeline "
+                    "{} reads {!r}, and this pipeline (or the one it continues) "
+                    "reads {!r}. A pipeline "
                     "reads one device; use a separate "
                     "Pipeline(..., device={!r}) for it.".format(
                         by, device, self._device, device))
