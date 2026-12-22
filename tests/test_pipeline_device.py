@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 from toksearch import Pipeline
+from toksearch import device as _device
 from toksearch.backend.serial import SerialRecordSet
 from toksearch.device import UnknownDevice
 from toksearch.signal.signal import Signal
@@ -46,6 +47,14 @@ class _EnvSignal(Signal):
 
 class _D3DOnly(_EnvSignal):
     device = "d3d"
+
+
+class _CmodOnly(_EnvSignal):
+    device = "cmod"
+
+
+def _active(rec):
+    rec["active"] = _device._ACTIVE is not None
 
 
 class PipelineDeviceCase(unittest.TestCase):
@@ -199,6 +208,81 @@ class TestProvenance(PipelineDeviceCase):
         ctx = pipe._run_context(SerialRecordSet, None)
         self.assertEqual(ctx.device, "cmod")
         self.assertEqual(ctx.signals["x"]["device"], "cmod")
+
+
+class TestSettle(PipelineDeviceCase):
+    def test_a_bound_signal_settles_the_device(self):
+        pipe = Pipeline([1])
+        pipe.fetch("x", _CmodOnly())
+        self.assertEqual(pipe._settings.device, "cmod")
+
+    def test_an_unbound_signal_fetched_first_reads_the_settled_device(self):
+        pipe = Pipeline([1160930033])
+        pipe.fetch("a", _EnvSignal())
+        pipe.fetch("b", _CmodOnly())
+        self.assertEqual(pipe._operations[0].signal.settings.device, "cmod")
+        (rec,) = list(pipe.compute_serial())
+        self.assertEqual(rec["a"]["data"], CMOD_PATH)
+
+    def test_two_devices_raise(self):
+        pipe = Pipeline([1])
+        pipe.fetch("a", _CmodOnly())
+        with self.assertRaises(ValueError) as cm:
+            pipe.fetch("b", _D3DOnly())
+        self.assertIn("cmod", str(cm.exception))
+        self.assertIn("d3d", str(cm.exception))
+
+    def test_a_continuation_settles_without_touching_its_parent(self):
+        parent = Pipeline([1])
+        parent.fetch("a", _EnvSignal())
+        child = Pipeline(parent)
+        child.fetch("b", _CmodOnly())
+        self.assertEqual(child._operations[0].signal.settings.device, "cmod")
+        self.assertIsNone(parent._device)
+        self.assertIsNone(parent._operations[0].signal.settings.device)
+
+    def test_a_continuation_inherits_a_settled_device(self):
+        parent = Pipeline([1])
+        parent.fetch("a", _CmodOnly())
+        with self.assertRaises(ValueError):
+            Pipeline(parent).fetch("b", _D3DOnly())
+
+    def test_a_d3d_signal_under_a_cmod_default(self):
+        with mock.patch.dict(os.environ, {
+                "FDP_DEFAULT_DEVICE": "cmod",
+                "default_tree_path": CMOD_PATH,
+                "FDP_DEV_D3D_default_tree_path": D3D_PATH}):
+            pipe = Pipeline([198873])
+            pipe.fetch("x", _D3DOnly())
+            pipe.map(_tree_path)
+            (rec,) = list(pipe.compute_serial())
+            self.assertEqual(os.environ["default_tree_path"], CMOD_PATH)
+        self.assertEqual(rec["x"]["data"], D3D_PATH)
+        self.assertEqual(rec["tree_path"], D3D_PATH)
+
+    def test_the_run_catalog_reaches_a_signal_settled_pipeline(self):
+        with mock.patch.dict(os.environ,
+                             {"FDP_DEV_CMOD_FDP_STORE_CATALOG": "catalog_x"}):
+            pipe = Pipeline([1160930033])
+            pipe.fetch("x", _CmodOnly())
+            pipe.map(_worker_env)
+            (rec,) = list(pipe.compute_serial())
+        self.assertEqual(rec["catalog"], "catalog_x")
+        self.assertEqual(rec["tree_path"], CMOD_PATH)
+
+    def test_a_default_pipeline_under_fdp_run_changes_nothing(self):
+        # An opaque token, so a stale one in the runner's env cannot make the
+        # scope swap in a stored one.
+        with mock.patch.dict(os.environ,
+                             {"FDP_DEV_D3D_default_tree_path": D3D_PATH,
+                              "BEARER_TOKEN": "tok"}):
+            pipe = Pipeline([198873])
+            pipe.fetch("x", _EnvSignal())
+            pipe.map(_active)
+            self.assertEqual(pipe._settings.device, "d3d")
+            (rec,) = list(pipe.compute_serial())
+        self.assertFalse(rec["active"])
+        self.assertEqual(rec["x"]["data"], D3D_PATH)
 
 
 if __name__ == "__main__":

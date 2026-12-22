@@ -83,7 +83,6 @@ if TYPE_CHECKING:
 
 from .pipeline_source import PipelineSource
 
-from fdp_schema.devenv import DEFAULT_VAR
 from ..device import DeviceSettings
 from ..provenance.base import safe_call
 from ..provenance.code import capture_code
@@ -376,21 +375,14 @@ class Pipeline:
             else {}
         )
 
-        inherited = getattr(parent, "_settings", None) if isinstance(parent, Pipeline) else None
-        if inherited is not None:
-            if device is not None and device != inherited.device:
-                raise ValueError(
-                    "this pipeline continues one that reads {}; it cannot "
-                    "read {!r}. A pipeline reads one device.".format(
-                        repr(inherited.device) if inherited.device else
-                        "the default device", device))
-            self._settings = inherited
-            self._device_name = getattr(parent, "_device_name", None)
-        else:
-            self._settings = DeviceSettings.resolve(device)
-            # The default device's name, for the bind check only. Unknown
-            # outside `fdp run`; then bound signals keep their own device.
-            self._device_name = device or os.environ.get(DEFAULT_VAR) or None
+        # The device: named by device=, else by the first signal bound to
+        # one, else the default device. Settled once; a continuation
+        # inherits what its parent had settled.
+        self._device = getattr(parent, "_device", None) if isinstance(parent, Pipeline) else None
+        self._device_settings = (getattr(parent, "_device_settings", None)
+                                 if isinstance(parent, Pipeline) else None)
+        if device is not None:
+            self._settle(device, "Pipeline(..., device={!r})".format(device))
 
     def fetch(self, name: str, signal: "Signal"):
         """Add a signal to be fetched by the pipeline
@@ -648,7 +640,11 @@ class Pipeline:
         # Unconditional, and before create_recordset: the correctness fix
         # cannot be contingent on opting into provenance recording, and the
         # worker disagreement can only be fixed before any worker exists.
-        catalog = pin_run(self._catalog, settings=self._settings)
+        # The default device pins the plain FDP_STORE_CATALOG, as always;
+        # another device pins its own (P2).
+        settings = self._settings
+        catalog = pin_run(self._catalog,
+                          settings=None if settings.is_default() else settings)
         pin_shards(self._shards)
         # A replay pins the SQL snapshots its file names; any other run
         # settles what is in force now, so workers that connect agree and
@@ -671,7 +667,7 @@ class Pipeline:
         else:
             initial_result = self.parent.create_recordset(recordset_cls, config=config)
 
-        result = initial_result.map(*self._scoped_operations(catalog))
+        result = initial_result.map(*self._scoped_operations(settings, catalog))
 
         if provenance is not None:
             result.provenance = provenance
@@ -787,35 +783,55 @@ class Pipeline:
     def _append_operation(self, func):
         self._operations.append(func)
 
+    @property
+    def _settings(self):
+        """The settings this pipeline's reads use: its device's, or, while
+        nothing has named one, the default device's."""
+        if self._device_settings is not None:
+            return self._device_settings
+        return DeviceSettings.for_default()
+
+    def _settle(self, device, by):
+        """Make *device* this pipeline's device. *by* names what asked.
+
+        Signals fetched before it settled are rebound to it, so every fetch
+        reads the same device whatever the order.
+        """
+        if self._device is not None:
+            if device != self._device:
+                raise ValueError(
+                    "{} reads {!r}, and this pipeline reads {!r}. A pipeline "
+                    "reads one device; use a separate "
+                    "Pipeline(..., device={!r}) for it.".format(
+                        by, device, self._device, device))
+            return
+        settings = DeviceSettings.for_device(device)
+        self._device = device
+        self._device_settings = settings
+        self._operations = [_rebound(op, settings) for op in self._operations]
+
     def _bind(self, signal):
         """*signal* as this pipeline will read it.
 
-        A signal bound to another device is refused: its shot numbers are
-        not this pipeline's. A signal with no device of its own is bound to
-        this pipeline's device. When this pipeline is the default device and
-        its name is unknown (outside `fdp run`), a bound signal keeps its own.
+        A signal bound to a device settles this pipeline on it, or is refused
+        if the pipeline already reads another. A signal with no device takes
+        the pipeline's, now or when it settles.
         """
         bound_to = getattr(signal, "device", None)
-        if bound_to is not None and self._device_name is not None \
-                and bound_to != self._device_name:
-            raise ValueError(
-                "{} is bound to {!r}, and this pipeline reads {!r}. A pipeline "
-                "reads one device; use Pipeline(..., device={!r}) for "
-                "it.".format(type(signal).__name__, bound_to,
-                             self._device_name, bound_to))
+        if bound_to is not None:
+            self._settle(bound_to, type(signal).__name__)
+        if self._device_settings is None:
+            return signal
         bind = getattr(signal, "bind", None)
-        if bind is None:
-            return signal
-        if bound_to is not None and self._device_name is None:
-            return signal
-        return bind(self._settings)
+        return signal if bind is None else bind(self._device_settings)
 
-    def _scoped_operations(self, catalog=None):
-        """The operations a backend runs: as they are for the default
-        device, or wrapped in the device's scope, carrying the run's catalog."""
-        if self._settings.device is None:
+    def _scoped_operations(self, settings=None, catalog=None):
+        """The operations a backend runs, wrapped in the device's scope with
+        the run's catalog. `DEFAULT` (no device known) runs them as they are."""
+        settings = self._settings if settings is None else settings
+        if settings.device is None:
             return list(self._operations)
-        settings = self._settings.with_values(**{_CATALOG_VAR: catalog})
+        settings = settings.with_values(**{_CATALOG_VAR: catalog})
         return [_DeviceScope(settings, self._operations)]
 
     def _source_spec(self) -> SourceSpec:
@@ -938,7 +954,7 @@ class Pipeline:
             signals=signals,
             backend=BackendSpec(kind=recordset_cls.__name__, config=config_dict),
             code=capture_code(),
-            device=self._settings.device or self._device_hint(signals),
+            device=self._device or self._settings.device or self._device_hint(signals),
             parent_run=getattr(self.parent, "run_id", None),
             store=store,
             shots=self._shots(),
@@ -953,3 +969,17 @@ class Pipeline:
         if any(m.startswith("toksearch_mast") for m in modules):
             return "mast"
         return None
+
+
+def _rebound(op, settings):
+    """*op* reading *settings*' device: a copy if it fetches a signal."""
+    signal = getattr(op, "signal", None)
+    bind = getattr(signal, "bind", None)
+    if bind is None:
+        return op
+    bound = bind(settings)
+    if bound is signal:
+        return op
+    op = copy.copy(op)
+    op.signal = bound
+    return op
