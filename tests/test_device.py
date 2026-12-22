@@ -178,6 +178,70 @@ class TestInvariants(unittest.TestCase):
         self.assertNotIn("secret-cmod", repr(s))
 
 
+def _clean(**kw):
+    """os.environ without any device settings, default, token or pin, plus kw."""
+    base = {k: v for k, v in os.environ.items()
+            if not k.startswith("FDP_DEV_")
+            and k not in ("FDP_DEFAULT_DEVICE", "BEARER_TOKEN", "FDP_STORE_CATALOG")}
+    base.update(kw)
+    return mock.patch.dict(os.environ, base, clear=True)
+
+
+class TestForDevice(unittest.TestCase):
+    def test_the_snapshot_when_there_is_one(self):
+        with _clean(FDP_DEFAULT_DEVICE="d3d", FDP_DEV_CMOD_default_tree_path=CMOD_PATH):
+            self.assertEqual(DeviceSettings.for_device("cmod").device, "cmod")
+
+    def test_the_plain_environment_for_the_default_device_without_one(self):
+        with _clean(FDP_DEFAULT_DEVICE="d3d"):
+            self.assertIs(DeviceSettings.for_device("d3d"), DEFAULT)
+
+    def test_the_plain_environment_when_no_default_is_named(self):
+        with _clean():
+            self.assertIs(DeviceSettings.for_device("d3d"), DEFAULT)
+
+    def test_unknown_when_another_device_is_the_default(self):
+        with _clean(FDP_DEFAULT_DEVICE="cmod"):
+            with self.assertRaises(UnknownDevice):
+                DeviceSettings.for_device("d3d")
+
+    def test_none_is_the_default(self):
+        with _clean(FDP_DEFAULT_DEVICE="d3d", FDP_DEV_D3D_default_tree_path="x"):
+            self.assertIs(DeviceSettings.for_device(None), DEFAULT)
+
+
+class TestForDefault(unittest.TestCase):
+    def test_no_default_named(self):
+        with _clean(FDP_DEV_D3D_default_tree_path="x"):
+            self.assertIs(DeviceSettings.for_default(), DEFAULT)
+
+    def test_the_default_devices_snapshot(self):
+        with _clean(FDP_DEFAULT_DEVICE="d3d", FDP_DEV_D3D_default_tree_path="x"):
+            self.assertEqual(DeviceSettings.for_default().device, "d3d")
+
+    def test_a_named_default_without_a_snapshot(self):
+        with _clean(FDP_DEFAULT_DEVICE="d3d"):
+            self.assertIs(DeviceSettings.for_default(), DEFAULT)
+
+
+class TestIsDefault(unittest.TestCase):
+    def test_default_settings(self):
+        with _clean(FDP_DEFAULT_DEVICE="cmod"):
+            self.assertTrue(DEFAULT.is_default())
+
+    def test_the_named_default(self):
+        with _clean(FDP_DEFAULT_DEVICE="d3d"):
+            self.assertTrue(DeviceSettings("d3d", (("a", "b"),)).is_default())
+
+    def test_another_device(self):
+        with _clean(FDP_DEFAULT_DEVICE="d3d"):
+            self.assertFalse(DeviceSettings("cmod", (("a", "b"),)).is_default())
+
+    def test_no_default_named(self):
+        with _clean():
+            self.assertTrue(DeviceSettings("cmod", (("a", "b"),)).is_default())
+
+
 class TestNativeEnv(unittest.TestCase):
     CMOD = DeviceSettings("cmod", (("MDS_PATH", "/cmod/tdi"),
                                    ("default_tree_path", CMOD_PATH),

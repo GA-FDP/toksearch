@@ -46,6 +46,13 @@ class UnknownDevice(LookupError):
     """No ``FDP_DEV_<DEV>_*`` settings for a device that was named."""
 
 
+def _plain_is(device, env):
+    """Whether the plain names (``BEARER_TOKEN``, ``default_tree_path``, ...)
+    are *device*'s: it is the default device, or no default is named."""
+    default = env.get(DEFAULT_VAR, "").strip()
+    return not default or env_prefix(default) == env_prefix(device)
+
+
 @dataclass(frozen=True)
 class DeviceSettings:
     """One device's settings, as a pipeline's workers will see them.
@@ -83,6 +90,37 @@ class DeviceSettings:
                 "no {}* settings: is the {} device package installed, and is "
                 "this running under `fdp run`?".format(env_prefix(device), device))
         return cls(device, tuple(sorted(vals.items())))
+
+    @classmethod
+    def for_device(cls, device, env=None) -> "DeviceSettings":
+        """The settings a read of *device* uses.
+
+        Its ``FDP_DEV_<DEV>_*`` snapshot when there is one. Without one, the
+        plain environment (`DEFAULT`) when the plain names are this device's,
+        so a script run outside `fdp run`, on its own exports, keeps working.
+        Otherwise `UnknownDevice`. None is `DEFAULT`.
+        """
+        env = os.environ if env is None else env
+        try:
+            return cls.resolve(device, env)
+        except UnknownDevice:
+            if _plain_is(device, env):
+                return DEFAULT
+            raise
+
+    @classmethod
+    def for_default(cls, env=None) -> "DeviceSettings":
+        """The default device's settings (``FDP_DEFAULT_DEVICE``), or
+        `DEFAULT` when no default is named."""
+        env = os.environ if env is None else env
+        name = env.get(DEFAULT_VAR, "").strip()
+        return cls.for_device(name, env) if name else DEFAULT
+
+    def is_default(self, env=None) -> bool:
+        """Whether the plain names are this device's (see `for_device`)."""
+        if self.device is None:
+            return True
+        return _plain_is(self.device, os.environ if env is None else env)
 
     def get(self, name, env=None) -> Optional[str]:
         if self.device is None:
@@ -123,7 +161,7 @@ class DeviceSettings:
             stored_for = default or None
         else:
             names = [env_prefix(self.device) + TOKEN]
-            if not default or env_prefix(default) == env_prefix(self.device):
+            if _plain_is(self.device, env):
                 names.append(TOKEN)
             stored_for = self.device
         for name in names:
