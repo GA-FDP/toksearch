@@ -460,7 +460,10 @@ class Pipeline:
             method: The method to use for alignment. Default is 'pad', which
                 zero-order holds the data. Other options include 'linear' and
                 'cubic'.
-            extrapolate: Whether to extrapolate data. Default is True.
+            extrapolate: Whether to fill coordinates outside a signal's own
+                range, from its first to its last non-NaN sample. Default is
+                True. With False those points are NaN, for 'pad' as well as
+                for the interpolating methods.
             interp_kwargs: Dict of eyword arguments to pass to the interpolation
                 function provided by xarray. Default is None.
 
@@ -469,7 +472,7 @@ class Pipeline:
             align_with,
             dim=dim,
             method=method,
-            extrapolate=True,
+            extrapolate=extrapolate,
             interp_kwargs=interp_kwargs,
         )
 

@@ -48,7 +48,10 @@ class XarrayAligner(object):
             method: The method to use for alignment. Default is 'pad', which
                 zero-order holds the data. Other options include 'linear' and
                 'cubic'.
-            extrapolate: Whether to extrapolate data. Default is True.
+            extrapolate: Whether to fill coordinates outside a signal's own
+                range, from its first to its last non-NaN sample. Default is
+                True. With False those points are NaN, for 'pad' as well as
+                for the interpolating methods.
             interp_kwargs: Dict of eyword arguments to pass to the interpolation
                 function provided by xarray. Default is None.
 
@@ -57,7 +60,7 @@ class XarrayAligner(object):
         self.dim = dim
         self.method = method
         self.extrapolate = extrapolate
-        self.interp_kwargs = interp_kwargs or {}
+        self.interp_kwargs = dict(interp_kwargs or {})
         if self.extrapolate:
             self.interp_kwargs["fill_value"] = "extrapolate"
 
@@ -125,14 +128,25 @@ class XarrayAligner(object):
         coords = self._get_coords(ds, self.align_with, self.dim)
         # First forward fill to deal with NANs left over from merging signals
         # into the dataset
-        ds = ds.ffill(self.dim)
+        filled = ds.ffill(self.dim)
 
-        # Now backfill to deal with values at the beginning that couldn't be
-        # forward filled
-        ds = ds.bfill(self.dim)
+        if self.extrapolate:
+            # Now backfill to deal with values at the beginning that couldn't be
+            # forward filled
+            filled = filled.bfill(self.dim)
 
-        ds = ds.reindex(**{self.dim: coords, "method": self.method})
-        return ds
+        aligned = filled.reindex(**{self.dim: coords, "method": self.method})
+
+        if not self.extrapolate:
+            # NaN here means the signal has no sample at or after the coordinate
+            upcoming = ds.bfill(self.dim).reindex(
+                **{self.dim: coords, "method": "backfill"}
+            )
+            for key in aligned.data_vars:
+                if self.dim in aligned[key].dims:
+                    aligned[key] = aligned[key].where(upcoming[key].notnull())
+
+        return aligned
 
 
 def _coords_from_sample_period(ds, align_with, dim):
