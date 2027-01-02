@@ -52,7 +52,7 @@ class _Connection:
             raise self.answers["disconnect"]
 
 
-class TestAsk(unittest.TestCase):
+class TestTheQuestion(unittest.TestCase):
     """The question itself, as the child process puts it."""
 
     def _ask(self, answers):
@@ -91,7 +91,7 @@ class TestAsk(unittest.TestCase):
         self.assertEqual(result, NEW)
 
 
-class TestAskMdsip(unittest.TestCase):
+class TestRealChild(unittest.TestCase):
     """Real child processes."""
 
     def test_a_server_that_never_answers_is_given_up_on(self):
@@ -111,6 +111,7 @@ class TestAskMdsip(unittest.TestCase):
 
     def test_a_local_connection_answers(self):
         result = service_versions("local://x")
+        self.assertNotIn("error", result)
         self.assertIsNone(result["ptdata"])
         self.assertTrue(result["mdsplus"])
 
@@ -161,7 +162,8 @@ class TestAskHttp(unittest.TestCase):
         server = http.server.HTTPServer(("127.0.0.1", 0), handler)
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        threading.Thread(target=server.serve_forever, args=(0.01,),
+                         daemon=True).start()
         url = f"http://127.0.0.1:{server.server_port}/ptdata/versions"
         with mock.patch.dict(os.environ, {"BEARER_TOKEN": token}):
             return service_versions(url), handler.seen
@@ -192,7 +194,7 @@ class TestAskHttp(unittest.TestCase):
         _, seen = self._ask(token=" tok\n")
         self.assertEqual(seen[0][1], "Bearer tok")
 
-    def test_a_token_with_a_line_break_is_not_quoted(self):
+    def test_a_malformed_token_is_not_quoted(self):
         for token in ("dummyA\ndummyB", "dummyA\r\ndummyB",
                       "dummyA\u2019dummyB"):
             with self.subTest(token=token):

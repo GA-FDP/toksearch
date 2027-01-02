@@ -60,6 +60,7 @@ def service_versions(address: str) -> dict:
     (``fdp://host:8443/mdsip``, ``atlas.gat.com``), or the ``http(s)://``
     address of a point endpoint's versions. Returns ``{"error": ...}`` when the
     service cannot be asked, and ``"ptdata": None`` when it does not say.
+    An http(s) address is sent BEARER_TOKEN, so call this under ``fdp run``.
     """
     try:
         if address.startswith(("http://", "https://")):
@@ -109,7 +110,9 @@ def _ask_http(url):
     if token:
         # http.client quotes a header it rejects, and the error is recorded.
         if not (token.isascii() and token.isprintable()):
-            raise ValueError("BEARER_TOKEN has a non-printable character")
+            raise ValueError(
+                "BEARER_TOKEN has a character that is not printable ASCII"
+            )
         request.add_header("Authorization", f"Bearer {token}")
     opener = urllib.request.build_opener(_NoRedirect)
     try:
