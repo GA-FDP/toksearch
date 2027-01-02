@@ -11,6 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import dataclasses
 import http.server
 import json
 import os
@@ -23,7 +24,10 @@ from unittest import mock
 
 import MDSplus
 
-from toksearch import MdsSignal, service_versions
+from toksearch import MdsSignal, Pipeline, service_versions
+from toksearch.backend.serial import SerialRecordSet
+from toksearch.device import DeviceSettings
+from toksearch.provenance import JsonProvenance
 from toksearch.provenance import software
 from toksearch.provenance._ask_mdsip import ask
 from toksearch.signal.mock_signal import MockSignal
@@ -240,9 +244,163 @@ class TestSignalServices(unittest.TestCase):
         sig = MdsSignal(r"\ip", "efit01", location="remote://atlas.gat.com")
         self.assertEqual(sig.services(), ["atlas.gat.com"])
 
+    def test_the_environment_names_the_server(self):
+        env = {"FDP_MDSIP_URL": "fdp://origin/mdsip"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(MdsSignal(r"\ip", "efit01").services(),
+                             ["fdp://origin/mdsip"])
+
     def test_a_local_mds_signal_has_none(self):
         self.assertEqual(
             MdsSignal(r"\ip", "efit01", location="/trees").services(), [])
+
+
+class _Remote(MockSignal):
+    def services(self):
+        return ["fdp://origin/mdsip"]
+
+
+class _Broken(MockSignal):
+    def services(self):
+        raise RuntimeError("no settings")
+
+
+class _Unreadable(_Remote):
+    def gather(self, shot):
+        raise OSError("no data")
+
+
+class _Nonsense(MockSignal):
+    def services(self):
+        return [None, "fdp://origin/mdsip"]
+
+
+class _Snapshots(JsonProvenance):
+    """Keeps what each hook was given, as JSON: the context changes later."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.seen = []
+
+    def _keep(self, ctx):
+        self.seen.append(json.loads(json.dumps(ctx.to_dict()["software"])))
+
+    def on_compute_start(self, ctx):
+        self._keep(ctx)
+
+    def on_compute_end(self, ctx, recordset):
+        self._keep(ctx)
+
+
+class TestRun(unittest.TestCase):
+    def _run(self, signal, compute="compute_serial", answers=(NEW, NEW), **kw):
+        pipeline = Pipeline([1, 2])
+        pipeline.fetch("x", signal)
+        run = JsonProvenance("t")
+        with mock.patch.object(software, "service_versions",
+                               side_effect=list(answers)) as ask:
+            getattr(pipeline, compute)(provenance=run, **kw)
+        return run._context["software"], ask
+
+    def test_asks_before_and_after(self):
+        recorded, _ = self._run(_Remote())
+        self.assertEqual(recorded["services"],
+                         {"fdp://origin/mdsip": {"start": NEW, "end": NEW}})
+        self.assertIn("toksearch", recorded["client"])
+
+    def test_multiprocessing_asks_before_and_after(self):
+        recorded, _ = self._run(_Remote(), "compute_multiprocessing",
+                                num_workers=2)
+        self.assertEqual(recorded["services"],
+                         {"fdp://origin/mdsip": {"start": NEW, "end": NEW}})
+
+    def test_an_upgrade_during_the_run_shows(self):
+        later = dict(NEW, ptdata="2.16.0")
+        recorded, _ = self._run(_Remote(), answers=(NEW, later))
+        self.assertEqual(recorded["services"]["fdp://origin/mdsip"],
+                         {"start": NEW, "end": later})
+
+    def test_a_lazy_backend_records_only_the_start(self):
+        with mock.patch.object(SerialRecordSet, "eager", False):
+            recorded, ask = self._run(_Remote())
+        self.assertEqual(recorded["services"],
+                         {"fdp://origin/mdsip": {"start": NEW}})
+        self.assertEqual(ask.call_count, 1)
+
+    def test_a_signal_that_cannot_say_does_not_stop_the_run(self):
+        recorded, _ = self._run(_Broken())
+        self.assertEqual(recorded["services"], {})
+
+    def test_a_busy_device_scope_does_not_stop_the_run(self):
+        with mock.patch.object(software, "native_env",
+                               side_effect=RuntimeError("scope busy")):
+            recorded, ask = self._run(_Remote())
+        self.assertEqual(recorded["error"], "scope busy")
+        ask.assert_not_called()
+
+    def test_nothing_is_asked_without_provenance(self):
+        pipeline = Pipeline([1])
+        pipeline.fetch("x", _Remote())
+        with mock.patch.object(software, "service_versions") as ask:
+            pipeline.compute_serial()
+        ask.assert_not_called()
+
+    def test_software_is_not_part_of_the_input_identity(self):
+        pipeline = Pipeline([1])
+        pipeline.fetch("x", MockSignal())
+        ctx = pipeline._run_context(SerialRecordSet, None)
+        other = dataclasses.replace(ctx, software={"client": {"ptdata": "9"}})
+        self.assertEqual(ctx.input_identity(), other.input_identity())
+
+    def test_the_backend_has_both_answers_when_told_the_run_ended(self):
+        for compute, kw in (("compute_serial", {}),
+                            ("compute_multiprocessing", {"num_workers": 2})):
+            with self.subTest(compute=compute):
+                pipeline = Pipeline([1, 2])
+                pipeline.fetch("x", _Unreadable())
+                run = _Snapshots("t")
+                with mock.patch.object(software, "service_versions",
+                                       return_value=NEW):
+                    records = getattr(pipeline, compute)(provenance=run, **kw)
+                self.assertTrue(all(r.errors for r in records))
+                self.assertEqual([s["services"] for s in run.seen], [
+                    {"fdp://origin/mdsip": {"start": NEW}},
+                    {"fdp://origin/mdsip": {"start": NEW, "end": NEW}},
+                ])
+
+    def test_addresses_that_make_no_sense_do_not_stop_the_run(self):
+        recorded, ask = self._run(_Nonsense())
+        self.assertEqual(recorded["services"], {})
+        self.assertIn("error", recorded)
+        ask.assert_not_called()
+
+    def test_the_users_signal_keeps_no_reader(self):
+        signal = MdsSignal(r"\ip", "efit01", location="/nonexistent")
+        pipeline = Pipeline([1, 2])
+        pipeline.fetch("x", signal)
+        pipeline.compute_multiprocessing(
+            num_workers=2, provenance=JsonProvenance("t"))
+        self.assertIsNone(signal._sig)
+        signal.set_dims(["times", "rho"])
+        self.assertEqual(list(signal.sig.dims), ["times", "rho"])
+
+
+class TestServiceAddresses(unittest.TestCase):
+    def test_bound_and_unbound_signals_answer_as_they_would_themselves(self):
+        settings = DeviceSettings(
+            "cmod", (("FDP_MDSIP_URL", "fdp://cmod/mdsip"),))
+        env = {"FDP_MDSIP_URL": "fdp://origin/mdsip"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            unbound = MdsSignal(r"\ip", "efit01")
+            for signal, address in (
+                    (unbound, "fdp://origin/mdsip"),
+                    (unbound.bind(settings), "fdp://cmod/mdsip")):
+                with self.subTest(address=address):
+                    op = mock.Mock(signal=signal)
+                    found = software.service_addresses([op, op, object()])
+                    self.assertEqual(found, [address])
+                    self.assertIsNone(signal._sig)
+                    self.assertEqual(signal.services(), found)
 
 
 if __name__ == "__main__":

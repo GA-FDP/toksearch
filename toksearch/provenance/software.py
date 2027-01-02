@@ -17,6 +17,7 @@ Asking never raises. A service that cannot answer is recorded as such, because
 a missing version must not cost the user a completed run.
 """
 
+import copy
 import json
 import os
 import subprocess
@@ -24,6 +25,8 @@ import sys
 import urllib.error
 import urllib.request
 from importlib import metadata
+
+from ..device import native_env
 
 #: Packages that turn stored bytes into the values a run returns.
 CLIENT_PACKAGES = (
@@ -122,3 +125,33 @@ def _ask_http(url):
         if e.code == 404:
             return {"ptdata": None}
         raise
+
+
+def service_addresses(operations) -> list:
+    """The services *operations* fetch from, sorted, without repeats."""
+    found = set()
+    for op in operations:
+        signal = getattr(op, "signal", None)
+        if signal is None:
+            continue
+        try:
+            # A copy: services() caches the reader, and a later set_dims() on
+            # the user's signal would not reach it.
+            found.update(copy.copy(signal).services())
+        except Exception:
+            # A signal that cannot say where it reads says why when it is
+            # fetched; that error belongs to the record, not here.
+            continue
+    return sorted(found)
+
+
+def ask_services(software, operations, settings, when):
+    """Add each service's answer to *software*, in place, under *when*."""
+    try:
+        with native_env(settings):
+            for address in service_addresses(operations):
+                answers = software["services"].setdefault(address, {})
+                answers[when] = service_versions(address)
+    except Exception as e:
+        # Such as native_env, when another thread holds a device scope.
+        software["error"] = str(e)

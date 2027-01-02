@@ -88,6 +88,7 @@ from ..provenance.base import safe_call
 from ..provenance.code import capture_code
 from ..provenance.context import RunContext, SourceSpec, BackendSpec
 from ..provenance.hashing import sha256_of
+from ..provenance.software import ask_services, client_versions
 from ..signal.store_catalog import VAR as _CATALOG_VAR
 from ..signal.store_catalog import (
     load_snapshot,
@@ -663,8 +664,10 @@ class Pipeline:
 
         ctx = None
         if provenance is not None:
+            software = {"client": client_versions(), "services": {}}
+            ask_services(software, self._operations, settings, "start")
             ctx = self._run_context(recordset_cls, config, catalog,
-                                    sql_snapshots=sql)
+                                    sql_snapshots=sql, software=software)
             safe_call(provenance, "on_compute_start", ctx)
 
         if isinstance(self.parent, RecordSet):
@@ -675,6 +678,8 @@ class Pipeline:
         result = initial_result.map(*self._scoped_operations(settings, catalog))
 
         if provenance is not None:
+            if result.eager:
+                ask_services(software, self._operations, settings, "end")
             result.provenance = provenance
             result.run_id = getattr(provenance, "run_id", None)
             safe_call(provenance, "on_compute_end", ctx, result)
@@ -929,7 +934,8 @@ class Pipeline:
             return None
 
     def _run_context(
-        self, recordset_cls, config, catalog=None, sql_snapshots=None
+        self, recordset_cls, config, catalog=None, sql_snapshots=None,
+        software=None,
     ) -> RunContext:
         """Derive the full description of the run about to happen."""
         op_specs = tuple(
@@ -964,6 +970,7 @@ class Pipeline:
             parent_run=getattr(self.parent, "run_id", None),
             store=store,
             shots=self._shots(),
+            software=software,
         )
 
     @staticmethod

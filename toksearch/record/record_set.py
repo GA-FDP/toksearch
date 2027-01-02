@@ -36,6 +36,9 @@ class RecordSet(ABC):
     provenance = None
     run_id = None
 
+    #: Whether map() has finished every read by the time it returns.
+    eager = False
+
     @abstractmethod
     def __len__(self):
         pass

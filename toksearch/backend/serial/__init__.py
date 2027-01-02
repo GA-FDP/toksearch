@@ -17,6 +17,7 @@ from ...pipeline.pipeline_funcs import _map_multiple
 
 
 class SerialRecordSet(RecordSet):
+    eager = True
 
     @classmethod
     def from_records(cls, records, config=None):

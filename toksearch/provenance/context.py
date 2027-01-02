@@ -87,6 +87,13 @@ class RunContext:
     #: backend cannot turn back into a list -- and a backend receives a
     #: RunContext and nothing else, so a snapshot builder needs them here.
     shots: Optional[Tuple[int, ...]] = None
+    #: The software behind the run, or None:
+    #:   {"client": {"ptdata": "2.15.2", ...},
+    #:    "services": {"<address>": {"start": {...}, "end": {...}}}}
+    #: "end" is absent when the backend may still be reading at that point.
+    #: Not part of input_identity(): an upgrade does not change which data a
+    #: run asked for.
+    software: Optional[dict] = None
 
     def to_dict(self) -> dict:
         return {
@@ -99,6 +106,7 @@ class RunContext:
             "parent_run": self.parent_run,
             "store": self.store,
             "shots": self.shots,
+            "software": self.software,
         }
 
     def input_identity(self) -> str:
