@@ -247,6 +247,9 @@ class Signal(ABC):
         Each is what `toksearch.service_versions` takes: an mdsip server, or
         the ``http(s)://`` address of a point endpoint's versions. Empty for a
         signal that reads files itself.
+
+        Must not use the network: the device's settings are held meanwhile,
+        and other threads cannot use theirs.
         """
         return []
 
