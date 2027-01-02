@@ -263,6 +263,7 @@ from .signal.zarr import ZarrSignal
 from .signal.mds import MdsSignal, MdsTreePath, StoreVersionError
 from .pipeline.align import XarrayAligner
 from .pipeline import Pipeline
+from .provenance.software import service_versions
 
 from pathlib import Path
 

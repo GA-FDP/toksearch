@@ -21,6 +21,7 @@ separate `toksearch_cmf` package.
 | `BackendSpec` | Which compute backend ran it, and its configuration |
 | `CodeSpec` | The executing script, its `argv`, the git `commit`, and whether the tree was `dirty` |
 | `signals` | The `Signal.spec()` of every fetched signal, keyed by record field, or by `<dataset>.<name>` for `fetch_dataset` |
+| `software` | The installed versions of the packages that read and convert the data, and what each service the run read from says it runs |
 
 `RunContext.input_identity()` hashes only the source, the signals, and the
 device, deliberately excluding operations, backend, and code. Two runs that
@@ -104,6 +105,10 @@ That writes `out/180000.nc` and `out/180001.nc`, and this `run.json`:
     ],
     "parent_run": null,
     "signals": {},
+    "software": {
+      "client": {"MDSplus": "7.160.3", "ptdata": "2.15.2", "toksearch": "2.30.0"},
+      "services": {}
+    },
     "source": {"count": 2, "hash": "8964cb18ba55ec4e...", "kind": "shotlist",
                "params": null, "query": null}
   },
@@ -123,6 +128,59 @@ repository containing the script; outside a repository both are `null`.
 Add a `fetch` and the `signals` block fills in with that signal's full
 specification: class, module, expression, tree name, dims, and every
 constructor field. That is what makes the input identity meaningful.
+
+### Which software produced the values
+
+Over mdsip (`fdp://` or a remote server) the server computes the values, so its
+ptdata and MDSplus matter. Reading files, or ptdata's point endpoint, your own
+do. A recorded run keeps both:
+
+```json
+"software": {
+  "client": {"MDSplus": "7.160.3", "ptdata": "2.15.2", "toksearch": "2.30.0"},
+  "services": {
+    "fdp://fdp-d3d-origin.nationalresearchplatform.org:8443/mdsip": {
+      "start": {"schema": 1, "mdsplus": "stable_release-7-158-2",
+                "ptdata": "2.15.2", "image": "0.6.3"},
+      "end":   {"schema": 1, "mdsplus": "stable_release-7-158-2",
+                "ptdata": "2.15.2", "image": "0.6.3"}
+    }
+  }
+}
+```
+
+The services are those behind the signals you `fetch` or `fetch_dataset`.
+Services read from inside your own `map` function are not listed.
+
+Each service is asked once before the run and once after. Two different
+versions mean it was upgraded while the run was reading: rerun it. Ray and
+Spark runs have no `end`, because they may still be reading when `compute`
+returns.
+
+Asking never stops a run:
+
+- `"ptdata": null` means the service did not say. An older mdsip server
+  answers only `{"mdsplus": "...", "ptdata": null}`.
+- `{"error": "<message>"}` as a service's answer means that service could not
+  be asked.
+- `"error": {"start": "<message>", "end": "<message>"}` inside `software`
+  means the run could not ask at all, for example because another thread was
+  using a different device's settings. Only the failed times are listed.
+
+Each question gives up after 10 s. An mdsip server is asked from a short-lived
+child process, which takes about half a second per question. Nothing is asked
+without a provenance backend. An upgrade does not change the input identity.
+
+To ask a service yourself, run this under `fdp run`, which supplies the token
+for an `http(s)` address:
+
+```python
+from toksearch import service_versions
+
+print(service_versions(
+    "fdp://fdp-d3d-origin.nationalresearchplatform.org:8443/mdsip"
+))
+```
 
 ### Chaining runs
 

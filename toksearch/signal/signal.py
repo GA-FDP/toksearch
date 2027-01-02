@@ -241,6 +241,18 @@ class Signal(ABC):
                 fields[key] = value
         return fields
 
+    def services(self) -> list:
+        """Addresses of the services this signal reads from.
+
+        Each is what `toksearch.service_versions` takes: an mdsip server, or
+        the ``http(s)://`` address of a point endpoint's versions. Empty for a
+        signal that reads files itself.
+
+        Must not use the network: the device's settings are held meanwhile,
+        and other threads cannot use theirs.
+        """
+        return []
+
     def set_callback(self, func) -> "Signal":
         """Set a callback function to be called after the data is fetched in the fetch method
 

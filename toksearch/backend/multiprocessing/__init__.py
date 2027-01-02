@@ -104,6 +104,7 @@ class MultiprocessingConfig:
 
 
 class MultiprocessingRecordSet(RecordSet):
+    eager = True
 
     @classmethod
     def from_records(cls, records: List[Record], config: Optional[MultiprocessingConfig] = None) -> "MultiprocessingRecordSet":
