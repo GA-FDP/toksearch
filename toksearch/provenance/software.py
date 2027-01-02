@@ -56,7 +56,7 @@ def client_versions() -> dict:
     return found
 
 
-def service_versions(address: str) -> dict:
+def service_versions(address: str, env=None) -> dict:
     """What the service at *address* says it runs.
 
     *address* is an mdsip server as ``MDSplus.Connection`` takes it
@@ -64,12 +64,13 @@ def service_versions(address: str) -> dict:
     address of a point endpoint's versions. Returns ``{"error": ...}`` when the
     service cannot be asked, and ``"ptdata": None`` when it does not say.
     An http(s) address is sent BEARER_TOKEN, so call this under ``fdp run``.
+    *env* is the environment to ask with, by default this process's own.
     """
     try:
         if address.startswith(("http://", "https://")):
-            answer = _ask_http(address)
+            answer = _ask_http(address, env)
         else:
-            answer = _ask_mdsip(address)
+            answer = _ask_mdsip(address, env)
         if not isinstance(answer, dict):
             raise ValueError("the reply is not a JSON object")
         return answer
@@ -77,18 +78,18 @@ def service_versions(address: str) -> dict:
         return {"error": f"{type(e).__name__}: {e}"}
 
 
-def _ask_mdsip(server):
+def _ask_mdsip(server, env):
     # A process of its own: it can be killed, and it leaves alone the
     # connections whose tree state a pipeline's reads rely on.
     try:
         # -P: this directory has a code.py, which would shadow the library's.
-        # No env=: the device's settings are in this process's environment.
         child = subprocess.run(
             [sys.executable, "-P", _ASK_MDSIP, server],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             timeout=TIMEOUT_S,
+            env=env,
         )
     except subprocess.TimeoutExpired:
         raise TimeoutError(f"no answer within {TIMEOUT_S} s") from None
@@ -107,9 +108,9 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _ask_http(url):
+def _ask_http(url, env):
     request = urllib.request.Request(url, headers={"User-Agent": "toksearch"})
-    token = os.environ.get("BEARER_TOKEN", "").strip()
+    token = (os.environ if env is None else env).get("BEARER_TOKEN", "").strip()
     if token:
         # http.client quotes a header it rejects, and the error is recorded.
         if not (token.isascii() and token.isprintable()):
@@ -148,10 +149,15 @@ def service_addresses(operations) -> list:
 def ask_services(software, operations, settings, when):
     """Add each service's answer to *software*, in place, under *when*."""
     try:
+        # Not held while asking: it would stop other threads' reads for as
+        # long as a service takes to answer.
         with native_env(settings):
-            for address in service_addresses(operations):
-                answers = software["services"].setdefault(address, {})
-                answers[when] = service_versions(address)
+            addresses = service_addresses(operations)
+            env = dict(os.environ)
+        for address in addresses:
+            answers = software["services"].setdefault(address, {})
+            answers[when] = service_versions(address, env)
     except Exception as e:
         # Such as native_env, when another thread holds a device scope.
-        software["error"] = str(e)
+        errors = software.setdefault("error", {})
+        errors[when] = f"{type(e).__name__}: {e}"

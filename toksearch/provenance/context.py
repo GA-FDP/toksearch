@@ -91,6 +91,8 @@ class RunContext:
     #:   {"client": {"ptdata": "2.15.2", ...},
     #:    "services": {"<address>": {"start": {...}, "end": {...}}}}
     #: "end" is absent when the backend may still be reading at that point.
+    #: "error" joins them when the services could not be looked up at all:
+    #:   {"start": "<Type>: <message>", "end": ...}, each only if it failed.
     #: Not part of input_identity(): an upgrade does not change which data a
     #: run asked for.
     software: Optional[dict] = None

@@ -17,6 +17,7 @@ import json
 import os
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 import unittest
@@ -120,6 +121,17 @@ class TestRealChild(unittest.TestCase):
         self.assertIsNone(result["ptdata"])
         self.assertTrue(result["mdsplus"])
 
+    def test_the_child_sees_the_environment_it_is_given(self):
+        with tempfile.TemporaryDirectory() as directory:
+            script = os.path.join(directory, "show.py")
+            with open(script, "w") as f:
+                f.write("import json, os; print(json.dumps(dict(os.environ)))")
+            with mock.patch.object(software, "_ASK_MDSIP", script):
+                result = service_versions(
+                    "fdp://origin/mdsip", dict(os.environ, ONLY_HERE="1"))
+        self.assertEqual(result.get("ONLY_HERE"), "1")
+        self.assertNotIn("ONLY_HERE", os.environ)
+
 
 class TestReadingTheChild(unittest.TestCase):
     def _ask(self, stdout, returncode=0):
@@ -129,7 +141,7 @@ class TestReadingTheChild(unittest.TestCase):
 
     def test_the_child_keeps_the_environment_and_not_its_directory(self):
         _, run = self._ask(b"{}\n")
-        self.assertNotIn("env", run.call_args.kwargs)
+        self.assertIsNone(run.call_args.kwargs.get("env"))
         self.assertEqual(run.call_args.args[0][1], "-P")
 
     def test_what_the_c_library_prints_is_passed_over(self):
@@ -162,7 +174,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
 
 class TestAskHttp(unittest.TestCase):
-    def _ask(self, token="tok", **reply):
+    def _ask(self, token="tok", env=None, **reply):
         handler = type("H", (_Handler,), dict(reply, seen=[]))
         server = http.server.HTTPServer(("127.0.0.1", 0), handler)
         self.addCleanup(server.server_close)
@@ -171,12 +183,18 @@ class TestAskHttp(unittest.TestCase):
                          daemon=True).start()
         url = f"http://127.0.0.1:{server.server_port}/ptdata/versions"
         with mock.patch.dict(os.environ, {"BEARER_TOKEN": token}):
-            return service_versions(url), handler.seen
+            return service_versions(url, env), handler.seen
 
     def test_returns_the_reply_and_sends_the_token(self):
         result, seen = self._ask(body=json.dumps(NEW).encode())
         self.assertEqual(result, NEW)
         self.assertEqual(seen, [("/ptdata/versions", "Bearer tok")])
+
+    def test_the_token_comes_from_the_environment_it_is_given(self):
+        _, seen = self._ask(env={"BEARER_TOKEN": "other"})
+        self.assertEqual(seen[0][1], "Bearer other")
+        _, seen = self._ask(env={})
+        self.assertIsNone(seen[0][1])
 
     def test_an_older_endpoint_reports_nothing(self):
         result, _ = self._ask(status=404)
@@ -335,8 +353,19 @@ class TestRun(unittest.TestCase):
         with mock.patch.object(software, "native_env",
                                side_effect=RuntimeError("scope busy")):
             recorded, ask = self._run(_Remote())
-        self.assertEqual(recorded["error"], "scope busy")
+        self.assertEqual(recorded["error"], {
+            "start": "RuntimeError: scope busy",
+            "end": "RuntimeError: scope busy"})
         ask.assert_not_called()
+
+    def test_an_error_at_the_end_keeps_the_answers_from_the_start(self):
+        addresses = [["fdp://origin/mdsip"], OSError("gone")]
+        with mock.patch.object(software, "service_addresses",
+                               side_effect=addresses):
+            recorded, _ = self._run(_Remote())
+        self.assertEqual(recorded["services"],
+                         {"fdp://origin/mdsip": {"start": NEW}})
+        self.assertEqual(recorded["error"], {"end": "OSError: gone"})
 
     def test_nothing_is_asked_without_provenance(self):
         pipeline = Pipeline([1])
@@ -371,7 +400,8 @@ class TestRun(unittest.TestCase):
     def test_addresses_that_make_no_sense_do_not_stop_the_run(self):
         recorded, ask = self._run(_Nonsense())
         self.assertEqual(recorded["services"], {})
-        self.assertIn("error", recorded)
+        self.assertEqual(set(recorded["error"]), {"start", "end"})
+        self.assertIn("TypeError: ", recorded["error"]["start"])
         ask.assert_not_called()
 
     def test_the_users_signal_keeps_no_reader(self):
@@ -383,6 +413,77 @@ class TestRun(unittest.TestCase):
         self.assertIsNone(signal._sig)
         signal.set_dims(["times", "rho"])
         self.assertEqual(list(signal.sig.dims), ["times", "rho"])
+
+
+class TestAskingForADevice(unittest.TestCase):
+    """The default device is d3d, so a cmod scope changes the environment."""
+
+    def setUp(self):
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith("FDP_")}
+        env.update(
+            FDP_DEFAULT_DEVICE="d3d",
+            FDP_MDSIP_URL="fdp://d3d/mdsip",
+            FDP_DEV_D3D_FDP_MDSIP_URL="fdp://d3d/mdsip",
+            BEARER_TOKEN="d3d-token",
+            FDP_DEV_D3D_BEARER_TOKEN="d3d-token",
+            FDP_DEV_CMOD_BEARER_TOKEN="cmod-token",
+            FDP_DEV_CMOD_FDP_MDSIP_URL="fdp://cmod/mdsip",
+        )
+        patch = mock.patch.dict(os.environ, env, clear=True)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def _cmod_run(self):
+        pipeline = Pipeline([1], device="cmod")
+        pipeline.fetch("x", _Remote())
+        run = JsonProvenance("t")
+        pipeline.compute_serial(provenance=run)
+        return run._context["software"]
+
+    def test_the_device_is_in_the_question_and_not_in_the_process(self):
+        before = dict(os.environ)
+        during = []
+
+        def ask(address, env=None):
+            during.append((dict(os.environ), env))
+            return NEW
+
+        with mock.patch.object(software, "service_versions", ask):
+            self._cmod_run()
+        self.assertEqual(len(during), 2)
+        for process, env in during:
+            # Not assertEqual: its message would show the tokens in there.
+            self.assertTrue(process == before)
+            self.assertEqual(env["BEARER_TOKEN"], "cmod-token")
+            self.assertEqual(env["FDP_MDSIP_URL"], "fdp://cmod/mdsip")
+
+    def test_another_thread_can_read_a_device_during_a_question(self):
+        asking, answer = threading.Event(), threading.Event()
+        recorded = []
+
+        def ask(address, env=None):
+            asking.set()
+            answer.wait(30)
+            return NEW
+
+        with mock.patch.object(software, "service_versions", ask):
+            thread = threading.Thread(
+                target=lambda: recorded.append(self._cmod_run()))
+            thread.start()
+            try:
+                self.assertTrue(asking.wait(30))
+                for device in ("d3d", "cmod"):
+                    with self.subTest(device=device):
+                        pipeline = Pipeline([1], device=device)
+                        pipeline.fetch("x", MockSignal())
+                        self.assertFalse(pipeline.compute_serial()[0].errors)
+            finally:
+                answer.set()
+                thread.join()
+        self.assertEqual(recorded[0]["services"],
+                         {"fdp://origin/mdsip": {"start": NEW, "end": NEW}})
+        self.assertNotIn("error", recorded[0])
 
 
 class TestServiceAddresses(unittest.TestCase):
