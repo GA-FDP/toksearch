@@ -32,8 +32,10 @@ class _Connection:
     def __init__(self, answers):
         self.answers = answers
         self.disconnected = False
+        self.asked = []
 
-    def get(self, expression):
+    def get(self, expression, timeout=None):
+        self.asked.append((expression, timeout))
         value = self.answers[expression]
         if isinstance(value, Exception):
             raise value
@@ -41,6 +43,8 @@ class _Connection:
 
     def disconnect(self):
         self.disconnected = True
+        if "disconnect" in self.answers:
+            raise self.answers["disconnect"]
 
 
 class TestAskMdsip(unittest.TestCase):
@@ -67,6 +71,23 @@ class TestAskMdsip(unittest.TestCase):
         })
         self.assertEqual(
             result, {"mdsplus": "stable_release-7-158-2", "ptdata": None})
+
+    def test_both_questions_are_sent_with_a_timeout(self):
+        _, connection = self._ask({
+            "FDP_VERSIONS()": MDSplus.mdsExceptions.TdiUNKNOWN_VAR(),
+            "MdsShr->MdsRelease:T()": "stable_release-7-158-2",
+        })
+        self.assertEqual(connection.asked, [
+            ("FDP_VERSIONS()", 10000),
+            ("MdsShr->MdsRelease:T()", 10000),
+        ])
+
+    def test_a_failing_disconnect_does_not_replace_the_answer(self):
+        result, _ = self._ask({
+            "FDP_VERSIONS()": json.dumps(NEW),
+            "disconnect": OSError("broken pipe"),
+        })
+        self.assertEqual(result, NEW)
 
     def test_an_unreachable_server_is_an_error_not_an_exception(self):
         with mock.patch.object(MDSplus, "Connection",

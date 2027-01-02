@@ -17,6 +17,7 @@ Asking never raises. A service that cannot answer is recorded as such, because
 a missing version must not cost the user a completed run.
 """
 
+import contextlib
 import json
 import os
 import urllib.error
@@ -35,7 +36,7 @@ CLIENT_PACKAGES = (
     "MDSplus",
 )
 
-HTTP_TIMEOUT_S = 10
+TIMEOUT_S = 10
 
 
 def client_versions() -> dict:
@@ -71,14 +72,17 @@ def _ask_mdsip(server):
     import MDSplus
 
     connection = MDSplus.Connection(server)
+    wait_ms = TIMEOUT_S * 1000
     try:
         try:
-            return json.loads(str(connection.get("FDP_VERSIONS()").data()))
+            reply = connection.get("FDP_VERSIONS()", timeout=wait_ms)
+            return json.loads(str(reply.data()))
         except MDSplus.mdsExceptions.TdiException:
-            release = str(connection.get("MdsShr->MdsRelease:T()").data())
-            return {"mdsplus": release.strip(), "ptdata": None}
+            release = connection.get("MdsShr->MdsRelease:T()", timeout=wait_ms)
+            return {"mdsplus": str(release.data()).strip(), "ptdata": None}
     finally:
-        connection.disconnect()
+        with contextlib.suppress(Exception):
+            connection.disconnect()
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -94,7 +98,7 @@ def _ask_http(url):
         request.add_header("Authorization", f"Bearer {token}")
     opener = urllib.request.build_opener(_NoRedirect)
     try:
-        with opener.open(request, timeout=HTTP_TIMEOUT_S) as reply:
+        with opener.open(request, timeout=TIMEOUT_S) as reply:
             return json.loads(reply.read())
     except urllib.error.HTTPError as e:
         if e.code == 404:
