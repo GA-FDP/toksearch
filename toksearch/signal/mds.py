@@ -630,6 +630,10 @@ class MdsSignal(Signal):
             if scheme != "remote" and scheme not in MDSIP_TRANSPORT_SCHEMES:
                 raise _unrecognized_scheme(scheme, location)
 
+    def services(self):
+        """The mdsip server this signal reads from, if it uses one."""
+        return self.sig.services()
+
     def _rebind(self):
         """The copy chooses its own transport, for its device, at first use."""
         self._sig = None
@@ -954,6 +958,9 @@ class MdsRemoteSignal(Signal):
             "treename": self.treename,
             "server": self.server,
         }
+
+    def services(self):
+        return [self.server]
 
     def connect(self) -> mds.Connection:
         """Open the connection to remote server"""

@@ -23,9 +23,10 @@ from unittest import mock
 
 import MDSplus
 
-from toksearch import service_versions
+from toksearch import MdsSignal, service_versions
 from toksearch.provenance import software
 from toksearch.provenance._ask_mdsip import ask
+from toksearch.signal.mock_signal import MockSignal
 
 NEW = {"schema": 1, "mdsplus": "stable_release-7-158-2",
        "ptdata": "2.15.2", "image": "1.0.0"}
@@ -227,6 +228,21 @@ class TestClientVersions(unittest.TestCase):
             result = software.client_versions()
         self.assertEqual(
             result, {"toksearch": "2.0", "toksearch_d3d": "3.0"})
+
+
+class TestSignalServices(unittest.TestCase):
+    def test_a_signal_has_none_by_default(self):
+        self.assertEqual(MockSignal().services(), [])
+
+    def test_a_remote_mds_signal_names_its_server(self):
+        sig = MdsSignal(r"\ip", "efit01", location="fdp://origin:8443/mdsip")
+        self.assertEqual(sig.services(), ["fdp://origin:8443/mdsip"])
+        sig = MdsSignal(r"\ip", "efit01", location="remote://atlas.gat.com")
+        self.assertEqual(sig.services(), ["atlas.gat.com"])
+
+    def test_a_local_mds_signal_has_none(self):
+        self.assertEqual(
+            MdsSignal(r"\ip", "efit01", location="/trees").services(), [])
 
 
 if __name__ == "__main__":
