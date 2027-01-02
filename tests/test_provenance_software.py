@@ -14,13 +14,18 @@
 import http.server
 import json
 import os
+import socket
+import subprocess
 import threading
+import time
 import unittest
 from unittest import mock
 
 import MDSplus
 
 from toksearch import service_versions
+from toksearch.provenance import software
+from toksearch.provenance._ask_mdsip import ask
 
 NEW = {"schema": 1, "mdsplus": "stable_release-7-158-2",
        "ptdata": "2.15.2", "image": "1.0.0"}
@@ -34,8 +39,8 @@ class _Connection:
         self.disconnected = False
         self.asked = []
 
-    def get(self, expression, timeout=None):
-        self.asked.append((expression, timeout))
+    def get(self, expression):
+        self.asked.append(expression)
         value = self.answers[expression]
         if isinstance(value, Exception):
             raise value
@@ -47,12 +52,13 @@ class _Connection:
             raise self.answers["disconnect"]
 
 
-class TestAskMdsip(unittest.TestCase):
+class TestAsk(unittest.TestCase):
+    """The question itself, as the child process puts it."""
+
     def _ask(self, answers):
         connection = _Connection(answers)
         with mock.patch.object(MDSplus, "Connection", return_value=connection):
-            result = service_versions("fdp://origin/mdsip")
-        return result, connection
+            return ask("fdp://origin/mdsip"), connection
 
     def test_returns_what_the_server_reports(self):
         result, connection = self._ask({"FDP_VERSIONS()": json.dumps(NEW)})
@@ -72,15 +78,10 @@ class TestAskMdsip(unittest.TestCase):
         self.assertEqual(
             result, {"mdsplus": "stable_release-7-158-2", "ptdata": None})
 
-    def test_both_questions_are_sent_with_a_timeout(self):
-        _, connection = self._ask({
-            "FDP_VERSIONS()": MDSplus.mdsExceptions.TdiUNKNOWN_VAR(),
-            "MdsShr->MdsRelease:T()": "stable_release-7-158-2",
-        })
-        self.assertEqual(connection.asked, [
-            ("FDP_VERSIONS()", 10000),
-            ("MdsShr->MdsRelease:T()", 10000),
-        ])
+    def test_a_function_that_fails_is_not_an_older_server(self):
+        error = MDSplus.mdsExceptions.TdiINVCLADSC()
+        with self.assertRaises(type(error)):
+            self._ask({"FDP_VERSIONS()": error})
 
     def test_a_failing_disconnect_does_not_replace_the_answer(self):
         result, _ = self._ask({
@@ -89,11 +90,54 @@ class TestAskMdsip(unittest.TestCase):
         })
         self.assertEqual(result, NEW)
 
+
+class TestAskMdsip(unittest.TestCase):
+    """Real child processes."""
+
+    def test_a_server_that_never_answers_is_given_up_on(self):
+        server = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(server.close)
+        address = "127.0.0.1:%d" % server.getsockname()[1]
+        start = time.monotonic()
+        with mock.patch.object(software, "TIMEOUT_S", 1):
+            result = service_versions(address)
+        self.assertLess(time.monotonic() - start, 5)
+        self.assertEqual(
+            result, {"error": "TimeoutError: no answer within 1 s"})
+
     def test_an_unreachable_server_is_an_error_not_an_exception(self):
-        with mock.patch.object(MDSplus, "Connection",
-                               side_effect=OSError("no route")):
-            result = service_versions("fdp://origin/mdsip")
-        self.assertEqual(result, {"error": "OSError: no route"})
+        result = service_versions("127.0.0.1:1")
+        self.assertIn("127.0.0.1:1", result["error"])
+
+    def test_a_local_connection_answers(self):
+        result = service_versions("local://x")
+        self.assertIsNone(result["ptdata"])
+        self.assertTrue(result["mdsplus"])
+
+
+class TestReadingTheChild(unittest.TestCase):
+    def _ask(self, stdout, returncode=0):
+        done = subprocess.CompletedProcess([], returncode, stdout=stdout)
+        with mock.patch.object(subprocess, "run", return_value=done) as run:
+            return service_versions("fdp://origin/mdsip"), run
+
+    def test_the_child_keeps_the_environment_and_not_its_directory(self):
+        _, run = self._ask(b"{}\n")
+        self.assertNotIn("env", run.call_args.kwargs)
+        self.assertEqual(run.call_args.args[0][1], "-P")
+
+    def test_what_the_c_library_prints_is_passed_over(self):
+        reply = json.dumps(NEW).encode()
+        result, _ = self._ask(b"noise\n" + reply + b"\nmore noise\n")
+        self.assertEqual(result, NEW)
+
+    def test_a_child_that_says_nothing_is_named_by_its_exit_status(self):
+        result, _ = self._ask(b"", returncode=-11)
+        self.assertIn("exit status -11", result["error"])
+
+    def test_a_reply_that_is_not_an_object_is_an_error(self):
+        result, _ = self._ask(b"[1, 2]\n")
+        self.assertIn("not a JSON object", result["error"])
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):
@@ -112,14 +156,14 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
 
 class TestAskHttp(unittest.TestCase):
-    def _ask(self, **reply):
+    def _ask(self, token="tok", **reply):
         handler = type("H", (_Handler,), dict(reply, seen=[]))
         server = http.server.HTTPServer(("127.0.0.1", 0), handler)
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         url = f"http://127.0.0.1:{server.server_port}/ptdata/versions"
-        with mock.patch.dict(os.environ, {"BEARER_TOKEN": "tok"}):
+        with mock.patch.dict(os.environ, {"BEARER_TOKEN": token}):
             return service_versions(url), handler.seen
 
     def test_returns_the_reply_and_sends_the_token(self):
@@ -139,6 +183,48 @@ class TestAskHttp(unittest.TestCase):
         result, seen = self._ask(status=302, location="/elsewhere")
         self.assertIn("302", result["error"])
         self.assertEqual(len(seen), 1)
+
+    def test_a_reply_that_is_not_an_object_is_an_error(self):
+        result, _ = self._ask(body=b'["a"]')
+        self.assertIn("not a JSON object", result["error"])
+
+    def test_space_around_the_token_is_dropped(self):
+        _, seen = self._ask(token=" tok\n")
+        self.assertEqual(seen[0][1], "Bearer tok")
+
+    def test_a_token_with_a_line_break_is_not_quoted(self):
+        for token in ("dummyA\ndummyB", "dummyA\r\ndummyB",
+                      "dummyA\u2019dummyB"):
+            with self.subTest(token=token):
+                result, seen = self._ask(token=token)
+                self.assertIn("BEARER_TOKEN", result["error"])
+                self.assertNotIn("dummy", result["error"])
+                self.assertEqual(seen, [])
+
+    def test_a_server_that_never_replies_is_given_up_on(self):
+        server = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(server.close)
+        url = "http://127.0.0.1:%d/versions" % server.getsockname()[1]
+        start = time.monotonic()
+        with mock.patch.object(software, "TIMEOUT_S", 1):
+            result = service_versions(url)
+        self.assertLess(time.monotonic() - start, 5)
+        self.assertIn("timed out", result["error"])
+
+
+class TestClientVersions(unittest.TestCase):
+    def test_lists_what_is_installed_and_omits_what_is_not(self):
+        installed = {"toksearch": "2.0", "toksearch_d3d": "3.0", "other": "1"}
+
+        def version(name):
+            if name not in installed:
+                raise software.metadata.PackageNotFoundError(name)
+            return installed[name]
+
+        with mock.patch.object(software.metadata, "version", version):
+            result = software.client_versions()
+        self.assertEqual(
+            result, {"toksearch": "2.0", "toksearch_d3d": "3.0"})
 
 
 if __name__ == "__main__":

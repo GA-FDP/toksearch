@@ -17,9 +17,10 @@ Asking never raises. A service that cannot answer is recorded as such, because
 a missing version must not cost the user a completed run.
 """
 
-import contextlib
 import json
 import os
+import subprocess
+import sys
 import urllib.error
 import urllib.request
 from importlib import metadata
@@ -37,6 +38,8 @@ CLIENT_PACKAGES = (
 )
 
 TIMEOUT_S = 10
+
+_ASK_MDSIP = os.path.join(os.path.dirname(__file__), "_ask_mdsip.py")
 
 
 def client_versions() -> dict:
@@ -60,29 +63,38 @@ def service_versions(address: str) -> dict:
     """
     try:
         if address.startswith(("http://", "https://")):
-            return _ask_http(address)
-        return _ask_mdsip(address)
+            answer = _ask_http(address)
+        else:
+            answer = _ask_mdsip(address)
+        if not isinstance(answer, dict):
+            raise ValueError("the reply is not a JSON object")
+        return answer
     except Exception as e:
         return {"error": f"{type(e).__name__}: {e}"}
 
 
 def _ask_mdsip(server):
-    # A connection of its own, never the registry's: that one holds the tree
-    # state a pipeline's reads rely on.
-    import MDSplus
-
-    connection = MDSplus.Connection(server)
-    wait_ms = TIMEOUT_S * 1000
+    # A process of its own: it can be killed, and it leaves alone the
+    # connections whose tree state a pipeline's reads rely on.
     try:
+        # -P: this directory has a code.py, which would shadow the library's.
+        # No env=: the device's settings are in this process's environment.
+        child = subprocess.run(
+            [sys.executable, "-P", _ASK_MDSIP, server],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired:
+        raise TimeoutError(f"no answer within {TIMEOUT_S} s") from None
+    # The C library may print to stdout too.
+    for line in reversed(child.stdout.splitlines()):
         try:
-            reply = connection.get("FDP_VERSIONS()", timeout=wait_ms)
-            return json.loads(str(reply.data()))
-        except MDSplus.mdsExceptions.TdiException:
-            release = connection.get("MdsShr->MdsRelease:T()", timeout=wait_ms)
-            return {"mdsplus": str(release.data()).strip(), "ptdata": None}
-    finally:
-        with contextlib.suppress(Exception):
-            connection.disconnect()
+            return json.loads(line)
+        except ValueError:
+            pass
+    raise RuntimeError(f"no answer (exit status {child.returncode})")
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -93,8 +105,11 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def _ask_http(url):
     request = urllib.request.Request(url, headers={"User-Agent": "toksearch"})
-    token = os.environ.get("BEARER_TOKEN")
+    token = os.environ.get("BEARER_TOKEN", "").strip()
     if token:
+        # http.client quotes a header it rejects, and the error is recorded.
+        if not (token.isascii() and token.isprintable()):
+            raise ValueError("BEARER_TOKEN has a non-printable character")
         request.add_header("Authorization", f"Bearer {token}")
     opener = urllib.request.build_opener(_NoRedirect)
     try:
